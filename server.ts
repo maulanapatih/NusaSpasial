@@ -299,6 +299,22 @@ systemAlerts.push(initialSeedAlert);
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
+app.use(
+  '/data',
+  express.static(path.resolve(process.cwd(), 'public/data'), {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.geojson')) {
+        res.setHeader('Content-Type', 'application/geo+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      }
+    },
+  })
+);
+app.get('/maplibre-gl-worker.mjs', (_req, res) => {
+  res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.resolve(process.cwd(), 'public/maplibre-gl-worker.mjs'));
+});
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });

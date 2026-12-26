@@ -35,6 +35,10 @@ interface BasemapTheme {
   name: string;
   water: string;
   land: string;
+  neighborLand: string;
+  neighborBorder: string;
+  coastHalo: string;
+  coastLine: string;
   border: string;
   road: string;
   grid: string;
@@ -44,26 +48,38 @@ const BASEMAPS: BasemapTheme[] = [
   {
     id: 'studio',
     name: 'Terang Studio',
-    water: '#e7f0f7',
-    land: '#f8fafc',
-    border: '#cbd5e1',
+    water: '#cfe3f0',
+    land: '#ffffff',
+    neighborLand: '#e2e8f0',
+    neighborBorder: '#94a3b8',
+    coastHalo: '#9cc8e0',
+    coastLine: '#0f766e',
+    border: '#64748b',
     road: '#475569',
-    grid: '#d6e4ee',
+    grid: '#bcd6e6',
   },
   {
     id: 'topo',
-    name: 'Topografis Jawa',
-    water: '#d9ebf2',
-    land: '#f4f6f1',
-    border: '#94a3b8',
+    name: 'Topografis Nusantara',
+    water: '#d4e8f0',
+    land: '#f3f5ee',
+    neighborLand: '#e3e7de',
+    neighborBorder: '#b6bfb0',
+    coastHalo: '#a9cedc',
+    coastLine: '#335c67',
+    border: '#7e8f7c',
     road: '#334155',
-    grid: '#c7d9de',
+    grid: '#bcd6e0',
   },
   {
     id: 'contrast',
     name: 'Kontras Tinggi',
-    water: '#dbeafe',
+    water: '#d7e7fb',
     land: '#ffffff',
+    neighborLand: '#f1f5f9',
+    neighborBorder: '#94a3b8',
+    coastHalo: '#93c5fd',
+    coastLine: '#0f172a',
     border: '#1e293b',
     road: '#0f172a',
     grid: '#bfdbfe',
@@ -71,37 +87,82 @@ const BASEMAPS: BasemapTheme[] = [
   {
     id: 'mono',
     name: 'Monokrom Vektor',
-    water: '#eef0f2',
+    water: '#eceef1',
     land: '#ffffff',
-    border: '#a1a1aa',
+    neighborLand: '#e4e7eb',
+    neighborBorder: '#cbd5e1',
+    coastHalo: '#d1d5db',
+    coastLine: '#27272a',
+    border: '#71717a',
     road: '#27272a',
-    grid: '#e4e4e7',
+    grid: '#dde0e5',
   },
 ];
 
 const QUICK_VIEWS = [
-  { id: 'java', label: 'Pulau Jawa', center: [109.9, -7.15] as [number, number], zoom: 6.1 },
-  { id: 'jakarta', label: 'Jabodetabek', center: [106.8272, -6.22] as [number, number], zoom: 10.2 },
-  { id: 'bandung', label: 'Bandung', center: [107.6107, -6.9126] as [number, number], zoom: 10.5 },
-  { id: 'yogya', label: 'Yogyakarta', center: [110.365, -7.79] as [number, number], zoom: 10.2 },
-  { id: 'surabaya', label: 'Surabaya', center: [112.745, -7.265] as [number, number], zoom: 10.2 },
+  { id: 'indonesia', label: 'Indonesia', center: [117.5, -2.3] as [number, number], zoom: 4.35 },
+  { id: 'sumatera', label: 'Sumatera', center: [101.8, -0.5] as [number, number], zoom: 5.5 },
+  { id: 'java', label: 'Pulau Jawa', center: [109.9, -7.15] as [number, number], zoom: 6.4 },
+  { id: 'jakarta', label: 'Jabodetabek', center: [106.8272, -6.22] as [number, number], zoom: 10.5 },
+  { id: 'kalimantan', label: 'Kalimantan', center: [114.2, 0.2] as [number, number], zoom: 5.7 },
+  { id: 'sulawesi', label: 'Sulawesi', center: [120.8, -2.2] as [number, number], zoom: 5.8 },
+  { id: 'balinusa', label: 'Bali–Nusa', center: [119.5, -8.7] as [number, number], zoom: 6.1 },
+  { id: 'papua', label: 'Papua', center: [137.5, -4.2] as [number, number], zoom: 5.6 },
+];
+
+const ARCHIPELAGO_ISLAND_LABELS = [
+  { name: 'SUMATERA', lng: 101.5, lat: -0.4 },
+  { name: 'KALIMANTAN', lng: 114.1, lat: 0.1 },
+  { name: 'SULAWESI', lng: 120.2, lat: -2.0 },
+  { name: 'JAWA', lng: 109.6, lat: -7.2 },
+  { name: 'BALI', lng: 115.2, lat: -8.35 },
+  { name: 'MALUKU', lng: 128.8, lat: -3.2 },
+  { name: 'PAPUA', lng: 137.2, lat: -4.2 },
+];
+
+const ARCHIPELAGO_SEA_LABELS = [
+  { name: 'Laut Jawa', lng: 111.5, lat: -5.4 },
+  { name: 'Selat Makassar', lng: 118.2, lat: -1.5 },
+  { name: 'Laut Banda', lng: 127.0, lat: -6.0 },
+  { name: 'Laut Flores', lng: 121.0, lat: -7.2 },
+  { name: 'Samudra Hindia', lng: 105.0, lat: -10.5 },
+  { name: 'Selat Malaka', lng: 101.0, lat: 2.5 },
+];
+
+const MAJOR_CITY_LABELS = [
+  { name: 'Banda Aceh', lng: 95.32, lat: 5.55 },
+  { name: 'Medan', lng: 98.67, lat: 3.59 },
+  { name: 'Padang', lng: 100.35, lat: -0.95 },
+  { name: 'Palembang', lng: 104.76, lat: -2.99 },
+  { name: 'Pontianak', lng: 109.34, lat: -0.02 },
+  { name: 'Balikpapan', lng: 116.85, lat: -1.24 },
+  { name: 'Banjarmasin', lng: 114.59, lat: -3.32 },
+  { name: 'Makassar', lng: 119.43, lat: -5.14 },
+  { name: 'Manado', lng: 124.84, lat: 1.48 },
+  { name: 'Denpasar', lng: 115.22, lat: -8.67 },
+  { name: 'Mataram', lng: 116.12, lat: -8.58 },
+  { name: 'Kupang', lng: 123.61, lat: -10.17 },
+  { name: 'Ambon', lng: 128.18, lat: -3.7 },
+  { name: 'Sorong', lng: 131.25, lat: -0.88 },
+  { name: 'Jayapura', lng: 140.71, lat: -2.53 },
+  { name: 'Merauke', lng: 140.4, lat: -8.49 },
 ];
 
 const COLOR_SWATCHES = ['#0f766e', '#0284c7', '#475569', '#d97706', '#dc2626', '#7c3aed', '#0f172a'];
 
 function buildGraticuleGeoJSON(): GeoJSON.FeatureCollection {
   const features: GeoJSON.Feature[] = [];
-  for (let lng = 104; lng <= 116; lng += 1) {
+  for (let lng = 90; lng <= 148; lng += 2) {
     features.push({
       type: 'Feature',
-      geometry: { type: 'LineString', coordinates: [[lng, -10.5], [lng, -4.5]] },
+      geometry: { type: 'LineString', coordinates: [[lng, -15], [lng, 12]] },
       properties: { kind: 'lon', val: lng },
     });
   }
-  for (let lat = -10; lat <= -4; lat += 1) {
+  for (let lat = -14; lat <= 10; lat += 2) {
     features.push({
       type: 'Feature',
-      geometry: { type: 'LineString', coordinates: [[104, lat], [116, lat]] },
+      geometry: { type: 'LineString', coordinates: [[90, lat], [148, lat]] },
       properties: { kind: 'lat', val: lat },
     });
   }
@@ -133,7 +194,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
   const [panelTab, setPanelTab] = useState<'layers' | 'buffer' | 'routing' | 'search'>('layers');
   const [basemapId, setBasemapId] = useState<BasemapId>('studio');
   const [selectedLayerId, setSelectedLayerId] = useState<LayerDefinition['id']>('pois');
-  const [activeZoom, setActiveZoom] = useState(6.1);
+  const [activeZoom, setActiveZoom] = useState(4.35);
   const [cursorCoord, setCursorCoord] = useState<{ lng: number; lat: number }>({ lng: 106.8272, lat: -6.1754 });
   const [mapReady, setMapReady] = useState(false);
 
@@ -212,32 +273,59 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
-    const poiLayerCfg = layers.find((l) => l.id === 'pois') || DEFAULT_LAYERS[4];
-    const provLayerCfg = layers.find((l) => l.id === 'provinces') || DEFAULT_LAYERS[0];
-    const riverLayerCfg = layers.find((l) => l.id === 'rivers') || DEFAULT_LAYERS[1];
-    const roadLayerCfg = layers.find((l) => l.id === 'roads') || DEFAULT_LAYERS[2];
-    const railLayerCfg = layers.find((l) => l.id === 'railways') || DEFAULT_LAYERS[3];
+    // Ensure MapLibre GL v6 ESM worker resolves deterministically in dev, prod & sandboxed iframes
+    const workerUrl = new URL('/maplibre-gl-worker.mjs', window.location.href).href;
+    maplibregl.setWorkerUrl(workerUrl);
+
+    const coastLayerCfg = layers.find((l) => l.id === 'coastline') || DEFAULT_LAYERS[0];
+    const provLayerCfg = layers.find((l) => l.id === 'provinces') || DEFAULT_LAYERS[1];
+    const riverLayerCfg = layers.find((l) => l.id === 'rivers') || DEFAULT_LAYERS[2];
+    const roadLayerCfg = layers.find((l) => l.id === 'roads') || DEFAULT_LAYERS[3];
+    const railLayerCfg = layers.find((l) => l.id === 'railways') || DEFAULT_LAYERS[4];
+    const poiLayerCfg = layers.find((l) => l.id === 'pois') || DEFAULT_LAYERS[5];
 
     const style: maplibregl.StyleSpecification = {
       version: 8,
-      name: 'NusaSpasial Offline Vector Style',
+      name: 'NusaSpasial Offline Indonesia 1:10m Vector Style',
       sources: {
-        graticule: { type: 'geojson', data: graticule },
+        graticule: { type: 'geojson', data: graticule, maxzoom: 12 },
+        neighbors: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+          maxzoom: 18,
+          tolerance: 0.08,
+          buffer: 128,
+        },
+        indonesia: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+          maxzoom: 18,
+          tolerance: 0.02,
+          buffer: 256,
+        },
         provinces: {
           type: 'geojson',
           data: { type: 'FeatureCollection', features: PROVINCE_FEATURES },
+          maxzoom: 18,
+          tolerance: 0.05,
         },
         rivers: {
           type: 'geojson',
           data: { type: 'FeatureCollection', features: RIVER_FEATURES },
+          maxzoom: 18,
+          tolerance: 0.05,
         },
         roads: {
           type: 'geojson',
           data: { type: 'FeatureCollection', features: ROAD_FEATURES },
+          maxzoom: 18,
+          tolerance: 0.05,
         },
         railways: {
           type: 'geojson',
           data: { type: 'FeatureCollection', features: RAILWAY_FEATURES },
+          maxzoom: 18,
+          tolerance: 0.05,
         },
         pois: {
           type: 'geojson',
@@ -271,8 +359,71 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           source: 'graticule',
           paint: {
             'line-color': activeBasemap.grid,
-            'line-width': 0.8,
+            'line-width': 0.7,
             'line-dasharray': [2, 3],
+          },
+        },
+        {
+          id: 'neighbors-land',
+          type: 'fill',
+          source: 'neighbors',
+          paint: {
+            'fill-color': activeBasemap.neighborLand,
+            'fill-opacity': 0.95,
+          },
+        },
+        {
+          id: 'neighbors-coast',
+          type: 'line',
+          source: 'neighbors',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': activeBasemap.neighborBorder,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.5, 10, 0.9, 18, 1.4],
+          },
+        },
+        {
+          id: 'indonesia-coast-halo',
+          type: 'line',
+          source: 'indonesia',
+          layout: { visibility: coastLayerCfg.visible ? 'visible' : 'none', 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': activeBasemap.coastHalo,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 4, 3.2, 8, 5, 14, 7.5, 18, 10],
+            'line-opacity': 0.55,
+          },
+        },
+        {
+          id: 'indonesia-land',
+          type: 'fill',
+          source: 'indonesia',
+          layout: { visibility: coastLayerCfg.visible ? 'visible' : 'none' },
+          paint: {
+            'fill-color': activeBasemap.land,
+            'fill-opacity': coastLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'indonesia-coastline',
+          type: 'line',
+          source: 'indonesia',
+          layout: { visibility: coastLayerCfg.visible ? 'visible' : 'none', 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': coastLayerCfg.color,
+            'line-width': [
+              'interpolate',
+              ['linear'],
+              ['zoom'],
+              4,
+              coastLayerCfg.lineWidth * 0.85,
+              8,
+              coastLayerCfg.lineWidth * 1.15,
+              13,
+              coastLayerCfg.lineWidth * 1.6,
+              18,
+              coastLayerCfg.lineWidth * 2.3,
+            ],
+            'line-opacity': 0.96,
           },
         },
         {
@@ -281,7 +432,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           source: 'provinces',
           layout: { visibility: provLayerCfg.visible ? 'visible' : 'none' },
           paint: {
-            'fill-color': activeBasemap.land,
+            'fill-color': provLayerCfg.color,
             'fill-opacity': provLayerCfg.opacity,
           },
         },
@@ -293,6 +444,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           paint: {
             'line-color': provLayerCfg.color,
             'line-width': provLayerCfg.lineWidth,
+            'line-dasharray': [3, 2],
           },
         },
         {
@@ -444,10 +596,10 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       style,
-      center: [109.9, -7.15],
-      zoom: 6.1,
-      minZoom: 5,
-      maxZoom: 15,
+      center: [117.5, -2.3],
+      zoom: 4.35,
+      minZoom: 3.5,
+      maxZoom: 18,
       attributionControl: false,
     });
 
@@ -461,20 +613,59 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       const zoom = map.getZoom();
       setActiveZoom(Number(zoom.toFixed(1)));
 
-      // Crisp offline HTML labels for provinces (no external glyph server required!)
-      if (zoom <= 8.5) {
+      // Archipelago Island & Sea Labels (offline HTML, zero external glyphs)
+      if (zoom <= 6.2) {
+        for (const island of ARCHIPELAGO_ISLAND_LABELS) {
+          const el = document.createElement('div');
+          el.className =
+            'pointer-events-none select-none font-display text-[10px] font-semibold tracking-[0.14em] text-slate-600/80';
+          el.textContent = island.name;
+          labelMarkersRef.current.push(
+            new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([island.lng, island.lat]).addTo(map)
+          );
+        }
+        for (const sea of ARCHIPELAGO_SEA_LABELS) {
+          const el = document.createElement('div');
+          el.className =
+            'pointer-events-none select-none text-[10px] italic tracking-wide text-sky-900/55';
+          el.textContent = sea.name;
+          labelMarkersRef.current.push(
+            new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([sea.lng, sea.lat]).addTo(map)
+          );
+        }
+      }
+
+      // Outer-island major city labels
+      if (zoom >= 4.6 && zoom <= 9.2) {
+        for (const city of MAJOR_CITY_LABELS) {
+          const el = document.createElement('div');
+          el.className =
+            'pointer-events-none select-none flex items-center gap-1 rounded bg-white/75 px-1.5 py-0.5 text-[10px] font-medium text-slate-700';
+          const dot = document.createElement('span');
+          dot.className = 'inline-block h-1.5 w-1.5 rounded-full bg-slate-500';
+          const text = document.createElement('span');
+          text.textContent = city.name;
+          el.append(dot, text);
+          labelMarkersRef.current.push(
+            new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([city.lng, city.lat]).addTo(map)
+          );
+        }
+      }
+
+      // Crisp offline HTML labels for major Java cities
+      if (zoom >= 5.3 && zoom <= 8.8) {
         for (const city of [
-          { name: 'Jakarta', lng: 106.83, lat: -6.12 },
-          { name: 'Bandung', lng: 107.61, lat: -6.99 },
-          { name: 'Cirebon', lng: 108.55, lat: -6.62 },
-          { name: 'Semarang', lng: 110.42, lat: -6.88 },
-          { name: 'Yogyakarta', lng: 110.36, lat: -7.9 },
-          { name: 'Surabaya', lng: 112.75, lat: -7.18 },
-          { name: 'Malang', lng: 112.63, lat: -8.08 },
+          { name: 'Jakarta', lng: 106.83, lat: -6.08 },
+          { name: 'Bandung', lng: 107.61, lat: -7.02 },
+          { name: 'Cirebon', lng: 108.55, lat: -6.58 },
+          { name: 'Semarang', lng: 110.42, lat: -6.84 },
+          { name: 'Yogyakarta', lng: 110.36, lat: -7.95 },
+          { name: 'Surabaya', lng: 112.75, lat: -7.12 },
+          { name: 'Malang', lng: 112.63, lat: -8.12 },
         ]) {
           const el = document.createElement('div');
           el.className =
-            'pointer-events-none select-none rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-700 shadow-xs';
+            'pointer-events-none select-none rounded bg-white/85 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-800 shadow-xs';
           el.textContent = city.name;
           const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
             .setLngLat([city.lng, city.lat])
@@ -504,9 +695,67 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       }
     };
 
+    let disposed = false;
+    let mapLoaded = false;
+    let pendingIndonesia: GeoJSON.FeatureCollection | null = null;
+    let pendingNeighbors: GeoJSON.FeatureCollection | null = null;
+
+    const applyPendingCoastlines = () => {
+      if (disposed || !mapLoaded) return;
+      if (pendingNeighbors) {
+        const src = map.getSource('neighbors') as maplibregl.GeoJSONSource | undefined;
+        if (src) {
+          src.setData(pendingNeighbors);
+          pendingNeighbors = null;
+        }
+      }
+      if (pendingIndonesia) {
+        const src = map.getSource('indonesia') as maplibregl.GeoJSONSource | undefined;
+        if (src) {
+          src.setData(pendingIndonesia);
+          pendingIndonesia = null;
+        }
+      }
+    };
+
+    const loadCoastlineGeoJSON = async () => {
+      try {
+        const [indResp, nbrResp] = await Promise.all([
+          fetch('/data/indonesia_coastline.geojson'),
+          fetch('/data/neighbors_coastline.geojson'),
+        ]);
+        if (!indResp.ok) throw new Error(`HTTP ${indResp.status} saat memuat garis pantai Indonesia`);
+        const indData = (await indResp.json()) as GeoJSON.FeatureCollection;
+        if (disposed) return;
+        pendingIndonesia = indData;
+        if (nbrResp.ok) {
+          pendingNeighbors = (await nbrResp.json()) as GeoJSON.FeatureCollection;
+        }
+        applyPendingCoastlines();
+      } catch (err) {
+        if (!disposed) {
+          console.error('Gagal memuat GeoJSON garis pantai:', err);
+          onNotify(
+            'Garis Pantai Gagal Dimuat',
+            err instanceof Error ? err.message : 'Tidak dapat membaca berkas GeoJSON lokal.',
+            'error'
+          );
+        }
+      }
+    };
+
+    void loadCoastlineGeoJSON();
+
     map.on('load', () => {
+      mapLoaded = true;
+      map.resize();
+      applyPendingCoastlines();
       setMapReady(true);
       syncLabels();
+    });
+
+    map.on('error', (ev: maplibregl.ErrorEvent) => {
+      console.error('MapLibre error:', ev?.error || ev);
     });
 
     map.on('idle', syncLabels);
@@ -604,6 +853,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
 
     mapRef.current = map;
     return () => {
+      disposed = true;
       labelMarkersRef.current.forEach((m) => m.remove());
       labelMarkersRef.current = [];
       map.remove();
@@ -625,7 +875,10 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     if (!map || !mapReady) return;
     map.setPaintProperty('bg-water', 'background-color', activeBasemap.water);
     map.setPaintProperty('graticule-lines', 'line-color', activeBasemap.grid);
-    map.setPaintProperty('provinces-fill', 'fill-color', activeBasemap.land);
+    map.setPaintProperty('neighbors-land', 'fill-color', activeBasemap.neighborLand);
+    map.setPaintProperty('neighbors-coast', 'line-color', activeBasemap.neighborBorder);
+    map.setPaintProperty('indonesia-land', 'fill-color', activeBasemap.land);
+    map.setPaintProperty('indonesia-coast-halo', 'line-color', activeBasemap.coastHalo);
   }, [activeBasemap, mapReady]);
 
   // Apply dynamic layer style changes
@@ -635,9 +888,29 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
 
     for (const l of layers) {
       const vis = l.visible ? 'visible' : 'none';
-      if (l.id === 'provinces') {
+      if (l.id === 'coastline') {
+        map.setLayoutProperty('indonesia-land', 'visibility', vis);
+        map.setLayoutProperty('indonesia-coast-halo', 'visibility', vis);
+        map.setLayoutProperty('indonesia-coastline', 'visibility', vis);
+        map.setPaintProperty('indonesia-land', 'fill-opacity', l.opacity);
+        map.setPaintProperty('indonesia-coastline', 'line-color', l.color);
+        map.setPaintProperty('indonesia-coastline', 'line-width', [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          4,
+          l.lineWidth * 0.85,
+          8,
+          l.lineWidth * 1.15,
+          13,
+          l.lineWidth * 1.6,
+          18,
+          l.lineWidth * 2.3,
+        ]);
+      } else if (l.id === 'provinces') {
         map.setLayoutProperty('provinces-fill', 'visibility', vis);
         map.setLayoutProperty('provinces-outline', 'visibility', vis);
+        map.setPaintProperty('provinces-fill', 'fill-color', l.color);
         map.setPaintProperty('provinces-fill', 'fill-opacity', l.opacity);
         map.setPaintProperty('provinces-outline', 'line-color', l.color);
         map.setPaintProperty('provinces-outline', 'line-width', l.lineWidth);
@@ -818,14 +1091,21 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     try {
       const url =
         format === 'geojson'
-          ? `/api/v1/export/geojson?layerId=${selectedLayerId}`
+          ? selectedLayerId === 'coastline'
+            ? '/data/indonesia_coastline.geojson'
+            : `/api/v1/export/geojson?layerId=${selectedLayerId}`
           : `/api/v1/export/shapefile?category=semua`;
       const resp = await fetch(url);
       if (!resp.ok) throw new Error('Gagal mengekspor data.');
       const blob = await resp.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = format === 'geojson' ? `nusaspasial_${selectedLayerId}.geojson` : 'nusaspasial_pois_semua.zip';
+      a.download =
+        format === 'geojson'
+          ? selectedLayerId === 'coastline'
+            ? 'indonesia_coastline_10m.geojson'
+            : `nusaspasial_${selectedLayerId}.geojson`
+          : 'nusaspasial_pois_semua.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -909,11 +1189,11 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           <span aria-hidden="true" className="text-slate-300">
             ·
           </span>
-          <span className="font-mono tabular-nums">Zoom {activeZoom}</span>
+          <span className="font-mono tabular-nums">Zoom {activeZoom}/18</span>
           <span aria-hidden="true" className="text-slate-300">
             ·
           </span>
-          <span className="text-slate-700">Vektor Offline PostGIS</span>
+          <span className="text-slate-700">Garis Pantai 1:10m Offline</span>
         </div>
 
         {/* Compact POI Legend */}

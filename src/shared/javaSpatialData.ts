@@ -967,7 +967,7 @@ export const ALL_SPATIAL_FEATURES: GeoFeature[] = [
 ];
 
 export interface LayerDefinition {
-  id: 'provinces' | 'roads' | 'railways' | 'rivers' | 'pois';
+  id: 'coastline' | 'provinces' | 'roads' | 'railways' | 'rivers' | 'pois';
   name: string;
   description: string;
   geometryType: 'Polygon' | 'LineString' | 'Point';
@@ -981,14 +981,26 @@ export interface LayerDefinition {
 
 export const DEFAULT_LAYERS: LayerDefinition[] = [
   {
-    id: 'provinces',
-    name: 'Batas Provinsi Jawa',
-    description: 'Poligon wilayah Banten, DKI Jakarta, Jabar, Jateng, DIY, Jatim & Madura',
+    id: 'coastline',
+    name: 'Garis Pantai Indonesia',
+    description: '264 pulau & 19.548 simpul garis pantai Natural Earth 1:10m (zoom maksimal)',
     geometryType: 'Polygon',
-    color: '#cbd5e1',
-    opacity: 0.72,
+    color: '#0f766e',
+    opacity: 0.96,
     lineWidth: 1.2,
     visible: true,
+    clustered: false,
+    count: 264,
+  },
+  {
+    id: 'provinces',
+    name: 'Sorotan Provinsi Jawa',
+    description: 'Overlay batas Banten, DKI Jakarta, Jabar, Jateng, DIY, Jatim & Madura',
+    geometryType: 'Polygon',
+    color: '#64748b',
+    opacity: 0.16,
+    lineWidth: 1.0,
+    visible: false,
     clustered: false,
     count: PROVINCE_FEATURES.length,
   },
@@ -998,7 +1010,7 @@ export const DEFAULT_LAYERS: LayerDefinition[] = [
     description: 'Ciliwung, Citarum, Serayu, Bengawan Solo & Brantas',
     geometryType: 'LineString',
     color: '#0284c7',
-    opacity: 0.75,
+    opacity: 0.78,
     lineWidth: 1.8,
     visible: true,
     clustered: false,

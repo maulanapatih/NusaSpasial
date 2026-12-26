@@ -388,9 +388,9 @@ export default function App() {
 
         <div className="border-t border-slate-200 p-4 text-[11px] text-slate-500">
           <div className="font-medium text-slate-700">Wilayah Aktif</div>
-          <div className="mt-0.5">Jakarta &amp; Pulau Jawa</div>
+          <div className="mt-0.5">Kepulauan Indonesia (1:10m)</div>
           <div className="mt-1 tabular-nums">
-            {layers.reduce((sum, l) => sum + l.count, 0)} fitur vektor offline
+            264 pulau · Detail Jakarta &amp; Jawa
           </div>
         </div>
       </aside>
