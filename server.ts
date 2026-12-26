@@ -27,6 +27,13 @@ import {
 } from './src/shared/geoMath.ts';
 import { buildPointShapefileZip } from './src/shared/shapefile.ts';
 import { DEPLOY_FILES } from './src/shared/deployTemplates.ts';
+import {
+  fetchVectorTile,
+  getPostgisStatus,
+  isOsmTableName,
+  queryPostgisPointsInBuffer,
+  searchPostgisPoints,
+} from './src/server/postgis.ts';
 
 dotenv.config();
 
@@ -510,15 +517,74 @@ app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
 });
 
 // ---------- Spatial Data & Map API ----------
-app.get('/api/v1/health', (_req, res) => {
+app.get('/api/v1/health', async (_req, res) => {
+  const pgStatus = await getPostgisStatus();
   res.json({
     status: 'ok',
     service: 'NusaSpasial Spatial API',
     uptimeSec: Math.round((Date.now() - startedAt) / 1000),
-    featuresCount: ALL_SPATIAL_FEATURES.length,
+    featuresCount: pgStatus.hasOsmTables ? pgStatus.totalEstimatedFeatures : ALL_SPATIAL_FEATURES.length,
+    postgis: {
+      configured: pgStatus.configured,
+      connected: pgStatus.connected,
+      version: pgStatus.version,
+      hasOsmTables: pgStatus.hasOsmTables,
+      martinConnected: pgStatus.martinConnected,
+      totalEstimatedFeatures: pgStatus.totalEstimatedFeatures,
+    },
     cache: spatialCache.stats(),
     wsClients: wss.clients.size,
   });
+});
+
+app.get('/api/v1/postgis/status', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const status = await getPostgisStatus(forceRefresh);
+  res.json(status);
+});
+
+app.get('/api/v1/tiles/:source/:z/:x/:y', async (req, res) => {
+  const source = String(req.params.source || '');
+  if (!isOsmTableName(source)) {
+    res.status(400).json({ error: 'Sumber vector tile tidak dikenali.' });
+    return;
+  }
+  const z = Number(req.params.z);
+  const x = Number(req.params.x);
+  const y = Number(req.params.y);
+  const maxTile = 2 ** Math.max(0, Math.min(22, z));
+  if (
+    !Number.isInteger(z) ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    z < 0 ||
+    z > 22 ||
+    x < 0 ||
+    y < 0 ||
+    x >= maxTile ||
+    y >= maxTile
+  ) {
+    res.status(400).json({ error: 'Koordinat tile z/x/y tidak valid.' });
+    return;
+  }
+
+  try {
+    const result = await fetchVectorTile(source, z, x, y);
+    res.setHeader('X-Tile-Backend', result.via);
+    if (!result.buffer || result.buffer.length === 0) {
+      res.status(204).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'application/x-protobuf');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    if (result.contentEncoding) {
+      res.setHeader('Content-Encoding', result.contentEncoding);
+    }
+    res.send(result.buffer);
+  } catch (err) {
+    console.error(`Gagal mengambil tile ${source}/${z}/${x}/${y}:`, err);
+    res.status(502).json({ error: 'Gagal memproses vector tile dari PostGIS.' });
+  }
 });
 
 app.get('/api/v1/layers', (_req, res) => {
@@ -589,7 +655,7 @@ const bufferSchema = z.object({
   category: z.string().max(40).optional(),
 });
 
-app.post('/api/v1/buffer', (req, res) => {
+app.post('/api/v1/buffer', async (req, res) => {
   const parsed = bufferSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Parameter buffer tidak valid.', details: parsed.error.flatten() });
@@ -605,14 +671,41 @@ app.post('/api/v1/buffer', (req, res) => {
     return;
   }
 
-  const result = runBufferAnalysis(lng, lat, radiusKm, category);
-  spatialCache.set(cacheKey, result, 120);
+  const baseResult = runBufferAnalysis(lng, lat, radiusKm, category);
+  try {
+    const pgHits = await queryPostgisPointsInBuffer(lng, lat, radiusKm, category);
+    if (pgHits && pgHits.length > 0) {
+      const mergedResult = {
+        ...baseResult,
+        matchedCount: pgHits.length,
+        source: 'postgis',
+        matchedFeatures: pgHits.map((h) => ({
+          id: h.id,
+          name: h.name,
+          category: h.category,
+          city: h.city,
+          province: 'PostGIS OSM',
+          distanceKm: h.distanceKm,
+        })),
+      };
+      spatialCache.set(cacheKey, mergedResult, 120);
+      res.locals.cacheStatus = 'MISS';
+      res.setHeader('X-Cache', 'MISS');
+      res.setHeader('X-Data-Source', 'postgis');
+      res.json(mergedResult);
+      return;
+    }
+  } catch (err) {
+    console.error('PostGIS buffer fallback:', err);
+  }
+
+  spatialCache.set(cacheKey, baseResult, 120);
   res.locals.cacheStatus = 'MISS';
   res.setHeader('X-Cache', 'MISS');
-  res.json(result);
+  res.json(baseResult);
 });
 
-app.get('/api/v1/search', (req, res) => {
+app.get('/api/v1/search', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '';
   const category = typeof req.query.category === 'string' ? req.query.category.slice(0, 40) : 'semua';
   const limit = Number(req.query.limit ?? 20);
@@ -627,8 +720,29 @@ app.get('/api/v1/search', (req, res) => {
     return;
   }
 
+  try {
+    const pgResults = await searchPostgisPoints(q, category, safeLimit);
+    if (pgResults !== null && pgResults.length > 0) {
+      const payload = {
+        query: q,
+        category,
+        count: pgResults.length,
+        source: 'postgis',
+        features: pgResults,
+      };
+      spatialCache.set(cacheKey, payload, 120);
+      res.locals.cacheStatus = 'MISS';
+      res.setHeader('X-Cache', 'MISS');
+      res.setHeader('X-Data-Source', 'postgis');
+      res.json(payload);
+      return;
+    }
+  } catch (err) {
+    console.error('PostGIS search fallback:', err);
+  }
+
   const results = searchSpatialFeatures(q, category, safeLimit);
-  const payload = { query: q, category, count: results.length, features: results };
+  const payload = { query: q, category, count: results.length, source: 'offline', features: results };
   spatialCache.set(cacheKey, payload, 120);
   res.locals.cacheStatus = 'MISS';
   res.setHeader('X-Cache', 'MISS');

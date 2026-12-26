@@ -14,9 +14,7 @@ export const DEPLOY_FILES: DeployFile[] = [
     title: 'Stack Docker Compose (PostGIS + Redis + NusaSpasial)',
     description: 'Orkestrasi produksi lengkap PostgreSQL 16 + PostGIS 3.4, Redis 7, Martin MVT tile server, dan aplikasi NusaSpasial.',
     language: 'yaml',
-    content: `version: "3.9"
-
-services:
+    content: `services:
   postgres:
     image: postgis/postgis:16-3.4
     container_name: nusaspasial-postgis
@@ -83,7 +81,7 @@ services:
 
   app:
     build:
-      context: .
+      context: ..
       dockerfile: Dockerfile
     container_name: nusaspasial-app
     restart: unless-stopped
@@ -93,12 +91,14 @@ services:
       redis:
         condition: service_healthy
     env_file:
-      - .env
+      - ../.env
     environment:
+      NODE_ENV: "production"
       PORT: "3000"
       REDIS_URL: "redis://redis:6379"
       POSTGRES_HOST: "postgres"
       POSTGRES_PORT: "5432"
+      MARTIN_URL: "http://tiles:3000"
     ports:
       - "3000:3000"
 
@@ -148,14 +148,39 @@ OSM2PGSQL_PROCS=4
     content: `#!/usr/bin/env bash
 set -euo pipefail
 
+# Muat variabel lingkungan dari .env jika tersedia
+CALLER_PG_HOST="\${POSTGRES_HOST:-}"
+if [ -f ".env" ]; then
+  set -a
+  source ".env"
+  set +a
+fi
+
 # Konfigurasi default
 PBF_FILE="\${1:-./osm-data/indonesia-latest.osm.pbf}"
-PG_HOST="\${POSTGRES_HOST:-localhost}"
+if [ -n "\${CALLER_PG_HOST}" ]; then
+  PG_HOST="\${CALLER_PG_HOST}"
+elif [ "\${POSTGRES_HOST:-}" = "postgres" ] || [ -z "\${POSTGRES_HOST:-}" ]; then
+  PG_HOST="localhost"
+else
+  PG_HOST="\${POSTGRES_HOST}"
+fi
 PG_PORT="\${POSTGRES_PORT:-5432}"
 PG_DB="\${POSTGRES_DB:-nusaspasial}"
 PG_USER="\${POSTGRES_USER:-nusaspasial_app}"
 CACHE_MB="\${OSM2PGSQL_CACHE_MB:-4096}"
 PROCS="\${OSM2PGSQL_PROCS:-4}"
+
+if [ -z "\${PGPASSWORD:-}" ]; then
+  if [ -n "\${POSTGRES_PASSWORD:-}" ]; then
+    export PGPASSWORD="\${POSTGRES_PASSWORD}"
+  else
+    read -r -s -p "Kata sandi PostgreSQL untuk \${PG_USER}: " INPUT_PGPASS
+    echo ""
+    export PGPASSWORD="\${INPUT_PGPASS}"
+    unset INPUT_PGPASS
+  fi
+fi
 
 echo "==> Memeriksa file PBF: \${PBF_FILE}"
 if [ ! -f "\${PBF_FILE}" ]; then
@@ -165,36 +190,198 @@ if [ ! -f "\${PBF_FILE}" ]; then
     "https://download.geofabrik.de/asia/indonesia-latest.osm.pbf"
 fi
 
-echo "==> Memastikan ekstensi PostGIS & hstore aktif..."
+STYLE_FILE="\${OSM2PGSQL_STYLE:-./deploy/nusaspasial_flex.lua}"
+if [ ! -f "\${STYLE_FILE}" ]; then
+  echo "ERROR: File gaya flex tidak ditemukan di \${STYLE_FILE}" >&2
+  exit 1
+fi
+
+echo "==> Memastikan ekstensi PostGIS & pg_trgm aktif..."
 psql -h "\${PG_HOST}" -p "\${PG_PORT}" -U "\${PG_USER}" -d "\${PG_DB}" <<'SQL'
 CREATE EXTENSION IF NOT EXISTS postgis;
 CREATE EXTENSION IF NOT EXISTS postgis_topology;
-CREATE EXTENSION IF NOT EXISTS hstore;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pgrouting;
 SQL
 
-echo "==> Menjalankan osm2pgsql (mode create, slim, hstore, EPSG:3857)..."
+echo "==> Menjalankan osm2pgsql mode flex (EPSG:3857 + JSONB)..."
 osm2pgsql \\
   --create \\
   --slim \\
   --drop \\
-  --hstore \\
-  --multi-geometry \\
-  --merc \\
+  --output=flex \\
+  --style="\${STYLE_FILE}" \\
   --cache "\${CACHE_MB}" \\
   --number-processes "\${PROCS}" \\
   --database "\${PG_DB}" \\
   --host "\${PG_HOST}" \\
   --port "\${PG_PORT}" \\
   --user "\${PG_USER}" \\
-  --prefix "planet_osm" \\
   "\${PBF_FILE}"
 
 echo "==> Menerapkan indeks spasial GiST & optimasi ANALYZE..."
 psql -h "\${PG_HOST}" -p "\${PG_PORT}" -U "\${PG_USER}" -d "\${PG_DB}" -f ./deploy/postgis_tuning.sql
 
 echo "==> Impor selesai. Data siap disajikan melalui Martin MVT & API NusaSpasial."
+`,
+  },
+  {
+    id: 'osm2pgsql-flex-lua',
+    filename: 'nusaspasial_flex.lua',
+    title: 'Konfigurasi Flex Lua (osm2pgsql 2.x)',
+    description: 'Pemetaan modern node/way/relation OSM Indonesia ke tabel bertipe PostGIS (EPSG:3857 + JSONB + indeks GiST/GIN).',
+    language: 'lua',
+    content: `-- Gaya output Flex osm2pgsql 2.x untuk NusaSpasial (Indonesia)
+-- Simpan sebagai ./deploy/nusaspasial_flex.lua
+
+local tables = {}
+local clean_tags = osm2pgsql.make_clean_tags_func({
+    'created_by', 'odbl', 'odbl:note', 'source', 'source:date',
+    'source:geometry', 'source:name', 'fixme', 'FIXME', 'note', 'note:id',
+})
+
+local function has_area_tags(tags)
+    return tags.area == 'yes' or tags.building ~= nil or tags.landuse ~= nil
+        or tags.natural ~= nil or tags.water ~= nil or tags.waterway == 'riverbank'
+        or tags.leisure ~= nil or tags.amenity ~= nil or tags.tourism ~= nil
+        or tags.boundary == 'administrative' or tags.boundary == 'national_park'
+        or tags.place == 'island' or tags.place == 'islet'
+end
+
+local major_highways = {
+    motorway = true, motorway_link = true, trunk = true, trunk_link = true,
+    primary = true, primary_link = true, secondary = true, secondary_link = true,
+    tertiary = true,
+}
+
+tables.points = osm2pgsql.define_table({
+    name = 'planet_osm_point',
+    ids = { type = 'node', id_column = 'osm_id' },
+    columns = {
+        { column = 'name', type = 'text' },
+        { column = 'category', type = 'text' },
+        { column = 'subcategory', type = 'text' },
+        { column = 'place', type = 'text' },
+        { column = 'tags', type = 'jsonb' },
+        { column = 'geom', type = 'point', projection = 3857, not_null = true },
+    },
+    indexes = {
+        { column = 'geom', method = 'gist' },
+        { column = 'category', method = 'btree' },
+        { column = 'tags', method = 'gin' },
+    },
+})
+
+tables.lines = osm2pgsql.define_table({
+    name = 'planet_osm_line',
+    ids = { type = 'way', id_column = 'osm_id' },
+    columns = {
+        { column = 'name', type = 'text' },
+        { column = 'highway', type = 'text' },
+        { column = 'railway', type = 'text' },
+        { column = 'waterway', type = 'text' },
+        { column = 'natural', type = 'text' },
+        { column = 'boundary', type = 'text' },
+        { column = 'tags', type = 'jsonb' },
+        { column = 'geom', type = 'linestring', projection = 3857, not_null = true },
+    },
+    indexes = {
+        { column = 'geom', method = 'gist' },
+        { column = 'highway', method = 'btree' },
+        { column = 'waterway', method = 'btree' },
+        { column = 'tags', method = 'gin' },
+    },
+})
+
+tables.roads = osm2pgsql.define_table({
+    name = 'planet_osm_roads',
+    ids = { type = 'way', id_column = 'osm_id' },
+    columns = {
+        { column = 'name', type = 'text' },
+        { column = 'ref', type = 'text' },
+        { column = 'highway', type = 'text' },
+        { column = 'railway', type = 'text' },
+        { column = 'boundary', type = 'text' },
+        { column = 'admin_level', type = 'int4' },
+        { column = 'tags', type = 'jsonb' },
+        { column = 'geom', type = 'linestring', projection = 3857, not_null = true },
+    },
+    indexes = {
+        { column = 'geom', method = 'gist' },
+        { column = 'highway', method = 'btree' },
+    },
+})
+
+tables.polygons = osm2pgsql.define_table({
+    name = 'planet_osm_polygon',
+    ids = { type = 'area', id_column = 'osm_id' },
+    columns = {
+        { column = 'name', type = 'text' },
+        { column = 'natural', type = 'text' },
+        { column = 'landuse', type = 'text' },
+        { column = 'building', type = 'text' },
+        { column = 'water', type = 'text' },
+        { column = 'leisure', type = 'text' },
+        { column = 'boundary', type = 'text' },
+        { column = 'admin_level', type = 'int4' },
+        { column = 'way_area', type = 'real' },
+        { column = 'tags', type = 'jsonb' },
+        { column = 'geom', type = 'multipolygon', projection = 3857, not_null = true },
+    },
+    indexes = {
+        { column = 'geom', method = 'gist' },
+        { column = 'landuse', method = 'btree' },
+        { column = 'natural', method = 'btree' },
+        { column = 'boundary', method = 'btree' },
+        { column = 'tags', method = 'gin' },
+    },
+})
+
+function osm2pgsql.process_node(object)
+    local tags = object.tags
+    if clean_tags(tags) then return end
+    if not (tags.amenity or tags.shop or tags.healthcare or tags.aeroway or tags.railway or tags.power or tags.place or tags.tourism or tags.name) then return end
+    tables.points:insert({
+        name = tags.name or tags['name:id'],
+        category = tags.amenity or tags.shop or tags.aeroway or tags.railway or tags.power or tags.place or tags.tourism,
+        subcategory = tags.healthcare or tags.office or tags.industrial,
+        place = tags.place,
+        tags = tags,
+        geom = object:as_point(),
+    })
+end
+
+function osm2pgsql.process_way(object)
+    local tags = object.tags
+    if clean_tags(tags) then return end
+    local area_feature = object.is_closed and has_area_tags(tags)
+    if tags.highway or tags.railway or tags.waterway or tags.natural == 'coastline' or (tags.boundary and not area_feature) then
+        local geom = object:as_linestring()
+        tables.lines:insert({ name = tags.name or tags['name:id'], highway = tags.highway, railway = tags.railway, waterway = tags.waterway, natural = tags.natural, boundary = tags.boundary, tags = tags, geom = geom })
+        if major_highways[tags.highway] or tags.railway == 'rail' or tags.boundary == 'administrative' then
+            tables.roads:insert({ name = tags.name or tags['name:id'], ref = tags.ref, highway = tags.highway, railway = tags.railway, boundary = tags.boundary, admin_level = tonumber(tags.admin_level), tags = tags, geom = geom })
+        end
+    end
+    if area_feature and tags.area ~= 'no' then
+        local raw_geom = object:as_polygon()
+        if raw_geom then
+            local geom = raw_geom:transform(3857)
+            tables.polygons:insert({ name = tags.name or tags['name:id'], natural = tags.natural, landuse = tags.landuse, building = tags.building, water = tags.water, leisure = tags.leisure, boundary = tags.boundary, admin_level = tonumber(tags.admin_level), way_area = geom:area(), tags = tags, geom = geom })
+        end
+    end
+end
+
+function osm2pgsql.process_relation(object)
+    local tags = object.tags
+    if clean_tags(tags) then return end
+    if tags.type == 'multipolygon' or tags.type == 'boundary' then
+        local raw_geom = object:as_multipolygon()
+        if raw_geom then
+            local geom = raw_geom:transform(3857)
+            tables.polygons:insert({ name = tags.name or tags['name:id'], natural = tags.natural, landuse = tags.landuse, building = tags.building, water = tags.water, leisure = tags.leisure, boundary = tags.boundary, admin_level = tonumber(tags.admin_level), way_area = geom:area(), tags = tags, geom = geom })
+        end
+    end
+end
 `,
   },
   {
@@ -309,8 +496,8 @@ openssl rand -hex 32
 
 ## 3. Jalankan PostgreSQL/PostGIS & Redis
 \`\`\`bash
-docker compose up -d postgres redis
-docker compose ps
+docker compose -f deploy/docker-compose.yml --env-file .env up -d postgres redis
+docker compose -f deploy/docker-compose.yml --env-file .env ps
 \`\`\`
 
 ## 4. Impor Data Peta Indonesia (\`indonesia.osm.pbf\`)
@@ -322,7 +509,7 @@ Untuk pengujian cepat wilayah Pulau Jawa saja, gunakan ekstrak regional \`java-l
 
 ## 5. Jalankan Tile Server & Aplikasi NusaSpasial
 \`\`\`bash
-docker compose up -d tiles app
+docker compose -f deploy/docker-compose.yml --env-file .env up -d --build tiles app
 \`\`\`
 - Aplikasi Web & API: \`http://localhost:3000\`
 - Endpoint Tile Vektor MVT (Martin): \`http://localhost:3001\`

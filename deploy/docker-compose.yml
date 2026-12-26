@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgis/postgis:16-3.4
@@ -60,6 +58,29 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-nusaspasial_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nusaspasial}
     ports:
       - "3001:3000"
+
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: nusaspasial-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: "production"
+      PORT: "3000"
+      REDIS_URL: "redis://redis:6379"
+      POSTGRES_HOST: "postgres"
+      POSTGRES_PORT: "5432"
+      MARTIN_URL: "http://tiles:3000"
+    ports:
+      - "3000:3000"
 
 volumes:
   pgdata:

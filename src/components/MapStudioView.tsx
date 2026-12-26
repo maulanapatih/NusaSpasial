@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import {
   Compass,
+  Database,
   Download,
   Eye,
   EyeOff,
@@ -9,6 +10,7 @@ import {
   MapPin,
   Navigation,
   Radar,
+  RefreshCw,
   Save,
   Search,
   SlidersHorizontal,
@@ -221,6 +223,37 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
 
   // Export state
   const [exporting, setExporting] = useState(false);
+
+  // Live PostGIS + Martin MVT state
+  interface PostgisStatusView {
+    configured: boolean;
+    connected: boolean;
+    version: string | null;
+    database: string | null;
+    martinConnected: boolean;
+    hasOsmTables: boolean;
+    totalEstimatedFeatures: number;
+    tables: Record<string, { exists: boolean; geomCol: string; estimatedRows: number }>;
+    error: string | null;
+  }
+  const [postgisStatus, setPostgisStatus] = useState<PostgisStatusView | null>(null);
+  const [postgisLoading, setPostgisLoading] = useState(false);
+  const [showPostgisLayers, setShowPostgisLayers] = useState(true);
+  const postgisMountedRef = useRef(false);
+
+  const checkPostgisStatus = async (forceRefresh = false) => {
+    setPostgisLoading(true);
+    try {
+      const resp = await fetch(forceRefresh ? '/api/v1/postgis/status?refresh=1' : '/api/v1/postgis/status');
+      if (!resp.ok) return;
+      const data = (await resp.json()) as PostgisStatusView;
+      setPostgisStatus(data);
+    } catch {
+      // ignore unreachable status probe
+    } finally {
+      setPostgisLoading(false);
+    }
+  };
 
   const graticule = useMemo(() => buildGraticuleGeoJSON(), []);
   const activeBasemap = BASEMAPS.find((b) => b.id === basemapId) || BASEMAPS[0];
@@ -869,6 +902,352 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     map.getCanvas().style.cursor = bufferPickMode ? 'crosshair' : '';
   }, [bufferPickMode]);
 
+  // Probe live PostGIS status once map initializes
+  useEffect(() => {
+    if (!mapReady) return;
+    void checkPostgisStatus(false);
+  }, [mapReady]);
+
+  // Mount real PostGIS / Martin MVT vector layers whenever PostGIS has imported planet_osm_* tables
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !postgisStatus?.connected || !postgisStatus.hasOsmTables) return;
+    if (postgisMountedRef.current) return;
+
+    const origin = window.location.origin;
+    const beforeId = map.getLayer('buffer-fill') ? 'buffer-fill' : undefined;
+    const vis = showPostgisLayers ? 'visible' : 'none';
+
+    const tbl = postgisStatus.tables;
+
+    if (tbl.planet_osm_polygon?.exists && !map.getSource('pg-polygon-src')) {
+      map.addSource('pg-polygon-src', {
+        type: 'vector',
+        tiles: [`${origin}/api/v1/tiles/planet_osm_polygon/{z}/{x}/{y}`],
+        minzoom: 5,
+        maxzoom: 18,
+      });
+
+      map.addLayer(
+        {
+          id: 'pg-landuse-fill',
+          type: 'fill',
+          source: 'pg-polygon-src',
+          'source-layer': 'planet_osm_polygon',
+          minzoom: 6,
+          filter: ['in', ['get', 'landuse'], ['literal', ['residential', 'industrial', 'commercial', 'retail', 'farmland']]],
+          layout: { visibility: vis },
+          paint: {
+            'fill-color': [
+              'match',
+              ['get', 'landuse'],
+              'residential',
+              '#f1f5f9',
+              'industrial',
+              '#e2e8f0',
+              'commercial',
+              '#fef3c7',
+              'retail',
+              '#fde68a',
+              'farmland',
+              '#ecfccb',
+              '#f1f5f9',
+            ],
+            'fill-opacity': 0.55,
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
+          id: 'pg-green-fill',
+          type: 'fill',
+          source: 'pg-polygon-src',
+          'source-layer': 'planet_osm_polygon',
+          minzoom: 6,
+          filter: [
+            'any',
+            ['in', ['get', 'natural'], ['literal', ['wood', 'forest', 'grassland', 'wetland']]],
+            ['in', ['get', 'landuse'], ['literal', ['forest', 'grass', 'meadow', 'orchard']]],
+            ['in', ['get', 'leisure'], ['literal', ['park', 'nature_reserve', 'garden']]],
+          ],
+          layout: { visibility: vis },
+          paint: {
+            'fill-color': '#bbf7d0',
+            'fill-opacity': 0.55,
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
+          id: 'pg-water-fill',
+          type: 'fill',
+          source: 'pg-polygon-src',
+          'source-layer': 'planet_osm_polygon',
+          minzoom: 6,
+          filter: ['any', ['==', ['get', 'natural'], 'water'], ['has', 'water']],
+          layout: { visibility: vis },
+          paint: {
+            'fill-color': '#bae6fd',
+            'fill-opacity': 0.85,
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
+          id: 'pg-buildings-fill',
+          type: 'fill',
+          source: 'pg-polygon-src',
+          'source-layer': 'planet_osm_polygon',
+          minzoom: 13,
+          filter: ['has', 'building'],
+          layout: { visibility: vis },
+          paint: {
+            'fill-color': '#cbd5e1',
+            'fill-opacity': 0.65,
+            'fill-outline-color': '#94a3b8',
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (tbl.planet_osm_line?.exists && !map.getSource('pg-line-src')) {
+      map.addSource('pg-line-src', {
+        type: 'vector',
+        tiles: [`${origin}/api/v1/tiles/planet_osm_line/{z}/{x}/{y}`],
+        minzoom: 7,
+        maxzoom: 18,
+      });
+
+      map.addLayer(
+        {
+          id: 'pg-waterway-line',
+          type: 'line',
+          source: 'pg-line-src',
+          'source-layer': 'planet_osm_line',
+          minzoom: 7,
+          filter: ['has', 'waterway'],
+          layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#38bdf8',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.7, 13, 1.8, 17, 3.2],
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
+          id: 'pg-streets-line',
+          type: 'line',
+          source: 'pg-line-src',
+          'source-layer': 'planet_osm_line',
+          minzoom: 11,
+          filter: ['has', 'highway'],
+          layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': [
+              'match',
+              ['get', 'highway'],
+              'motorway',
+              '#d97706',
+              'trunk',
+              '#ea580c',
+              'primary',
+              '#0284c7',
+              'secondary',
+              '#64748b',
+              'tertiary',
+              '#94a3b8',
+              '#cbd5e1',
+            ],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 14, 1.4, 17, 2.8],
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
+          id: 'pg-osm-coastline',
+          type: 'line',
+          source: 'pg-line-src',
+          'source-layer': 'planet_osm_line',
+          minzoom: 8,
+          filter: ['==', ['get', 'natural'], 'coastline'],
+          layout: { visibility: vis, 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#0f766e',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1, 14, 1.8, 18, 2.6],
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (tbl.planet_osm_roads?.exists && !map.getSource('pg-roads-src')) {
+      map.addSource('pg-roads-src', {
+        type: 'vector',
+        tiles: [`${origin}/api/v1/tiles/planet_osm_roads/{z}/{x}/{y}`],
+        minzoom: 5,
+        maxzoom: 18,
+      });
+
+      map.addLayer(
+        {
+          id: 'pg-roads-line',
+          type: 'line',
+          source: 'pg-roads-src',
+          'source-layer': 'planet_osm_roads',
+          minzoom: 5,
+          filter: ['has', 'highway'],
+          layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': [
+              'match',
+              ['get', 'highway'],
+              'motorway',
+              '#d97706',
+              'motorway_link',
+              '#d97706',
+              'trunk',
+              '#ea580c',
+              'trunk_link',
+              '#ea580c',
+              'primary',
+              '#0284c7',
+              'secondary',
+              '#64748b',
+              '#94a3b8',
+            ],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.7, 9, 1.4, 14, 2.6, 17, 4.2],
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
+          id: 'pg-railway-line',
+          type: 'line',
+          source: 'pg-roads-src',
+          'source-layer': 'planet_osm_roads',
+          minzoom: 7,
+          filter: ['==', ['get', 'railway'], 'rail'],
+          layout: { visibility: vis },
+          paint: {
+            'line-color': '#334155',
+            'line-width': 1.2,
+            'line-dasharray': [3, 2],
+          },
+        },
+        beforeId
+      );
+    }
+
+    if (tbl.planet_osm_point?.exists && !map.getSource('pg-point-src')) {
+      map.addSource('pg-point-src', {
+        type: 'vector',
+        tiles: [`${origin}/api/v1/tiles/planet_osm_point/{z}/{x}/{y}`],
+        minzoom: 8,
+        maxzoom: 18,
+      });
+
+      map.addLayer(
+        {
+          id: 'pg-points-circle',
+          type: 'circle',
+          source: 'pg-point-src',
+          'source-layer': 'planet_osm_point',
+          minzoom: 11,
+          layout: { visibility: vis },
+          paint: {
+            'circle-color': [
+              'match',
+              ['get', 'category'],
+              'kesehatan',
+              POI_CATEGORY_COLORS.kesehatan,
+              'pendidikan',
+              POI_CATEGORY_COLORS.pendidikan,
+              'transportasi',
+              POI_CATEGORY_COLORS.transportasi,
+              'pemerintahan',
+              POI_CATEGORY_COLORS.pemerintahan,
+              'niaga',
+              POI_CATEGORY_COLORS.niaga,
+              'energi',
+              POI_CATEGORY_COLORS.energi,
+              'logistik',
+              POI_CATEGORY_COLORS.logistik,
+              '#0f766e',
+            ],
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2.5, 15, 4.5, 18, 6],
+            'circle-stroke-width': 1,
+            'circle-stroke-color': '#ffffff',
+            'circle-opacity': 0.9,
+          },
+        },
+        beforeId
+      );
+
+      map.on('click', 'pg-points-circle', (e: maplibregl.MapLayerMouseEvent) => {
+        if (bufferModeRef.current) return;
+        const f = e.features?.[0];
+        if (!f) return;
+        const props = f.properties || {};
+        const wrap = document.createElement('div');
+        wrap.className = 'min-w-[180px]';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'text-xs font-semibold text-slate-900';
+        titleEl.textContent = String(props.name || 'Titik OSM');
+        const metaEl = document.createElement('div');
+        metaEl.className = 'mt-1 text-[11px] text-slate-600';
+        metaEl.textContent = String(props.category || props.place || 'PostGIS OSM');
+        const idEl = document.createElement('div');
+        idEl.className = 'mt-1 font-mono text-[10px] text-slate-500';
+        idEl.textContent = `OSM ID: ${props.osm_id || '-'}`;
+        wrap.append(titleEl, metaEl, idEl);
+        new maplibregl.Popup({ offset: 10 }).setLngLat(e.lngLat).setDOMContent(wrap).addTo(map);
+      });
+    }
+
+    postgisMountedRef.current = true;
+    onNotify(
+      'PostGIS Terhubung',
+      `Menampilkan vector tile live dari ${postgisStatus.totalEstimatedFeatures.toLocaleString('id-ID')} fitur OSM.`,
+      'info'
+    );
+  }, [mapReady, postgisStatus, showPostgisLayers, onNotify]);
+
+  // Toggle visibility of live PostGIS OSM layers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !postgisMountedRef.current) return;
+    const vis = showPostgisLayers ? 'visible' : 'none';
+    for (const id of [
+      'pg-landuse-fill',
+      'pg-green-fill',
+      'pg-water-fill',
+      'pg-buildings-fill',
+      'pg-waterway-line',
+      'pg-streets-line',
+      'pg-osm-coastline',
+      'pg-roads-line',
+      'pg-railway-line',
+      'pg-points-circle',
+    ]) {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', vis);
+      }
+    }
+  }, [showPostgisLayers, mapReady]);
+
   // Apply basemap theme dynamically
   useEffect(() => {
     const map = mapRef.current;
@@ -1259,6 +1638,60 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
         <div className="flex-1 overflow-y-auto p-4">
           {panelTab === 'layers' && (
             <div className="space-y-5">
+              {/* Live PostGIS / Martin Vector Tile Source Card */}
+              <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                    <Database
+                      className={`h-3.5 w-3.5 ${
+                        postgisStatus?.connected && postgisStatus?.hasOsmTables ? 'text-teal-700' : 'text-slate-400'
+                      }`}
+                    />
+                    <span>
+                      {postgisStatus?.connected && postgisStatus?.hasOsmTables
+                        ? 'PostGIS Live Aktif'
+                        : postgisStatus?.connected
+                          ? 'PostGIS Kosong'
+                          : 'Mode Offline 1:10m'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void checkPostgisStatus(true)}
+                    title="Periksa ulang koneksi PostGIS"
+                    className="rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${postgisLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+
+                {postgisStatus?.connected && postgisStatus?.hasOsmTables ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="text-[11px] text-slate-600 tabular-nums">
+                      {postgisStatus.totalEstimatedFeatures.toLocaleString('id-ID')} fitur OSM ·{' '}
+                      {postgisStatus.martinConnected ? 'Martin MVT' : 'PostGIS ST_AsMVT'}
+                    </div>
+                    <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
+                      <span>Tampilkan Vector Tile OSM</span>
+                      <input
+                        type="checkbox"
+                        checked={showPostgisLayers}
+                        onChange={(e) => setShowPostgisLayers(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {postgisStatus?.error
+                      ? `Gagal terhubung ke PostGIS: ${postgisStatus.error}`
+                      : postgisStatus?.connected
+                        ? 'Tabel planet_osm_* belum berisi data impor.'
+                        : 'Atur POSTGRES_HOST & MARTIN_URL di container app untuk merender tile langsung dari PostGIS.'}
+                  </p>
+                )}
+              </section>
+
               {/* Custom Basemap Selector */}
               <section>
                 <h3 className="mb-2 text-xs font-semibold text-slate-900">Basemap Kustom Mandiri</h3>
