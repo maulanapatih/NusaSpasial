@@ -1,0 +1,6 @@
+{
+  "name": "NusaSpasial",
+  "description": "Studio GIS mandiri berbasis MapLibre GL JS, PostGIS/PostgreSQL, Redis cache, WebSocket real-time, portal API interaktif, SDK multi-platform, serta stack Docker Compose dan skrip osm2pgsql untuk wilayah Jakarta dan Pulau Jawa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

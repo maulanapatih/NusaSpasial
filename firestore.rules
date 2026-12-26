@@ -1,0 +1,259 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened global helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'patihmaulanaibrahim@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    // 3. Entity validation blueprints
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['admin', 'analyst', 'developer', 'viewer'] &&
+        data.plan in ['gratis', 'pro', 'enterprise'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLayerConfig(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.layerId is string && data.layerId.size() >= 1 && data.layerId.size() <= 64 &&
+        data.layerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.color is string && data.color.size() >= 4 && data.color.size() <= 20 &&
+        data.color.matches('^#[0-9a-fA-F]{3,8}$') &&
+        data.opacity is number && data.opacity >= 0 && data.opacity <= 1 &&
+        data.lineWidth is number && data.lineWidth >= 0.5 && data.lineWidth <= 12 &&
+        data.visible is bool &&
+        data.clustered is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidApiKeyMeta(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.prefix is string && data.prefix.size() >= 6 && data.prefix.size() <= 24 &&
+        data.scope in ['read', 'write', 'admin'] &&
+        data.rateLimitPerMin is number && data.rateLimitPerMin >= 10 && data.rateLimitPerMin <= 10000 &&
+        data.status in ['active', 'revoked'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWebhook(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.url is string && data.url.size() >= 10 && data.url.size() <= 300 &&
+        data.url.matches('^https?://.+') &&
+        data.events is list && data.events.size() >= 1 && data.events.size() <= 10 &&
+        data.events[0] is string &&
+        data.status in ['active', 'paused'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedAnalysis(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.analysisType in ['buffer', 'route'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+        data.lat is number && data.lat >= -12 && data.lat <= 8 &&
+        data.lng is number && data.lng >= 94 && data.lng <= 142 &&
+        data.radiusKm is number && data.radiusKm >= 0 && data.radiusKm <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.planId in ['gratis', 'pro', 'enterprise'] &&
+        data.billingCycle in ['bulanan', 'tahunan'] &&
+        data.status in ['active', 'canceled'] &&
+        data.monthlyQuota is number && data.monthlyQuota >= 1000 && data.monthlyQuota <= 100000000 &&
+        data.priceIdr is number && data.priceIdr >= 0 && data.priceIdr <= 500000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+        data.severity in ['info', 'warning', 'error'] &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // 4. Collections
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isOwner(adminUid);
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId) &&
+        isValidUser(incoming()) &&
+        incoming().keys().hasAll(['uid', 'email', 'displayName', 'role', 'plan', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'role', 'plan', 'createdAt', 'updatedAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().role == 'viewer' && incoming().plan == 'gratis') ||
+          isAdmin()
+        );
+      allow update: if isVerified() && isValidId(userId) && isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'plan', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /layer_configs/{docId} {
+      allow get: if isValidId(docId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(docId) && isValidLayerConfig(incoming()) &&
+        incoming().keys().hasAll(['ownerId', 'layerId', 'name', 'color', 'opacity', 'lineWidth', 'visible', 'clustered', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'layerId', 'name', 'color', 'opacity', 'lineWidth', 'visible', 'clustered', 'updatedAt']) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(docId) && isValidLayerConfig(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().layerId == existing().layerId &&
+        incoming().updatedAt == request.time &&
+        (isOwner(existing().ownerId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'opacity', 'lineWidth', 'visible', 'clustered', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(docId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /api_keys/{keyId} {
+      allow get: if isValidId(keyId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(keyId) && isValidApiKeyMeta(incoming()) &&
+        incoming().keys().hasAll(['ownerId', 'name', 'prefix', 'scope', 'rateLimitPerMin', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'name', 'prefix', 'scope', 'rateLimitPerMin', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(keyId) && isValidApiKeyMeta(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(existing().ownerId) || isAdmin()) &&
+        existing().status != 'revoked' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'rateLimitPerMin', 'status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(keyId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /webhooks/{webhookId} {
+      allow get: if isValidId(webhookId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(webhookId) && isValidWebhook(incoming()) &&
+        incoming().keys().hasAll(['ownerId', 'name', 'url', 'events', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'name', 'url', 'events', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(webhookId) && isValidWebhook(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(existing().ownerId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'events', 'status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(webhookId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /saved_analyses/{analysisId} {
+      allow get: if isValidId(analysisId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(analysisId) && isValidSavedAnalysis(incoming()) &&
+        incoming().keys().hasAll(['ownerId', 'title', 'analysisType', 'summary', 'lat', 'lng', 'radiusKm', 'createdAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'title', 'analysisType', 'summary', 'lat', 'lng', 'radiusKm', 'createdAt']) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(analysisId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    match /subscriptions/{subId} {
+      allow get: if isValidId(subId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(subId) && isValidSubscription(incoming()) &&
+        incoming().keys().hasAll(['ownerId', 'planId', 'billingCycle', 'status', 'monthlyQuota', 'priceIdr', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'planId', 'billingCycle', 'status', 'monthlyQuota', 'priceIdr', 'createdAt', 'updatedAt']) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(subId) && isValidSubscription(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(existing().ownerId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['planId', 'billingCycle', 'status', 'monthlyQuota', 'priceIdr', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(subId);
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(notifId) && isValidNotification(incoming()) &&
+        incoming().keys().hasAll(['ownerId', 'title', 'message', 'severity', 'read', 'createdAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'title', 'message', 'severity', 'read', 'createdAt']) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isVerified() && isValidId(notifId) && isValidNotification(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (isOwner(existing().ownerId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isVerified() && isValidId(notifId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+  }
+}

@@ -1,0 +1,1524 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import {
+  Compass,
+  Download,
+  Eye,
+  EyeOff,
+  Layers,
+  MapPin,
+  Navigation,
+  Radar,
+  Save,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
+import {
+  DEFAULT_LAYERS,
+  POI_CATEGORY_COLORS,
+  POI_CATEGORY_LABELS,
+  POI_FEATURES,
+  PROVINCE_FEATURES,
+  RAILWAY_FEATURES,
+  RIVER_FEATURES,
+  ROAD_FEATURES,
+  ROUTE_NODES,
+  type LayerDefinition,
+} from '../shared/javaSpatialData.ts';
+import type { BufferAnalysisResult, RouteResult } from '../shared/geoMath.ts';
+
+type BasemapId = 'studio' | 'topo' | 'contrast' | 'mono';
+
+interface BasemapTheme {
+  id: BasemapId;
+  name: string;
+  water: string;
+  land: string;
+  border: string;
+  road: string;
+  grid: string;
+}
+
+const BASEMAPS: BasemapTheme[] = [
+  {
+    id: 'studio',
+    name: 'Terang Studio',
+    water: '#e7f0f7',
+    land: '#f8fafc',
+    border: '#cbd5e1',
+    road: '#475569',
+    grid: '#d6e4ee',
+  },
+  {
+    id: 'topo',
+    name: 'Topografis Jawa',
+    water: '#d9ebf2',
+    land: '#f4f6f1',
+    border: '#94a3b8',
+    road: '#334155',
+    grid: '#c7d9de',
+  },
+  {
+    id: 'contrast',
+    name: 'Kontras Tinggi',
+    water: '#dbeafe',
+    land: '#ffffff',
+    border: '#1e293b',
+    road: '#0f172a',
+    grid: '#bfdbfe',
+  },
+  {
+    id: 'mono',
+    name: 'Monokrom Vektor',
+    water: '#eef0f2',
+    land: '#ffffff',
+    border: '#a1a1aa',
+    road: '#27272a',
+    grid: '#e4e4e7',
+  },
+];
+
+const QUICK_VIEWS = [
+  { id: 'java', label: 'Pulau Jawa', center: [109.9, -7.15] as [number, number], zoom: 6.1 },
+  { id: 'jakarta', label: 'Jabodetabek', center: [106.8272, -6.22] as [number, number], zoom: 10.2 },
+  { id: 'bandung', label: 'Bandung', center: [107.6107, -6.9126] as [number, number], zoom: 10.5 },
+  { id: 'yogya', label: 'Yogyakarta', center: [110.365, -7.79] as [number, number], zoom: 10.2 },
+  { id: 'surabaya', label: 'Surabaya', center: [112.745, -7.265] as [number, number], zoom: 10.2 },
+];
+
+const COLOR_SWATCHES = ['#0f766e', '#0284c7', '#475569', '#d97706', '#dc2626', '#7c3aed', '#0f172a'];
+
+function buildGraticuleGeoJSON(): GeoJSON.FeatureCollection {
+  const features: GeoJSON.Feature[] = [];
+  for (let lng = 104; lng <= 116; lng += 1) {
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: [[lng, -10.5], [lng, -4.5]] },
+      properties: { kind: 'lon', val: lng },
+    });
+  }
+  for (let lat = -10; lat <= -4; lat += 1) {
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: [[104, lat], [116, lat]] },
+      properties: { kind: 'lat', val: lat },
+    });
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+interface MapStudioViewProps {
+  onNotify: (title: string, message: string, severity?: 'info' | 'warning' | 'error') => void;
+  onSaveAnalysis?: (payload: {
+    title: string;
+    analysisType: 'buffer' | 'route';
+    summary: string;
+    lat: number;
+    lng: number;
+    radiusKm: number;
+  }) => Promise<void>;
+  layers: LayerDefinition[];
+  onLayersChange: (next: LayerDefinition[]) => void;
+}
+
+export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange }: MapStudioViewProps) {
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const labelMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const bufferModeRef = useRef(false);
+  const bufferRadiusRef = useRef(25);
+  const bufferCategoryRef = useRef('semua');
+
+  const [panelTab, setPanelTab] = useState<'layers' | 'buffer' | 'routing' | 'search'>('layers');
+  const [basemapId, setBasemapId] = useState<BasemapId>('studio');
+  const [selectedLayerId, setSelectedLayerId] = useState<LayerDefinition['id']>('pois');
+  const [activeZoom, setActiveZoom] = useState(6.1);
+  const [cursorCoord, setCursorCoord] = useState<{ lng: number; lat: number }>({ lng: 106.8272, lat: -6.1754 });
+  const [mapReady, setMapReady] = useState(false);
+
+  // Buffer state
+  const [bufferPickMode, setBufferPickMode] = useState(false);
+  const [bufferCenter, setBufferCenter] = useState<{ lng: number; lat: number }>({ lng: 106.8272, lat: -6.1754 });
+  const [bufferRadiusKm, setBufferRadiusKm] = useState(25);
+  const [bufferCategory, setBufferCategory] = useState('semua');
+  const [bufferResult, setBufferResult] = useState<BufferAnalysisResult | null>(null);
+  const [bufferLoading, setBufferLoading] = useState(false);
+
+  // Routing state
+  const [routeFrom, setRouteFrom] = useState('jakarta');
+  const [routeTo, setRouteTo] = useState('surabaya');
+  const [routeMode, setRouteMode] = useState<'fastest' | 'shortest'>('fastest');
+  const [routeResult, setRouteResult] = useState<RouteResult | null>(null);
+  const [routeLoading, setRouteLoading] = useState(false);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCategory, setSearchCategory] = useState('semua');
+  const [searchResults, setSearchResults] = useState<GeoJSON.Feature[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+
+  // Export state
+  const [exporting, setExporting] = useState(false);
+
+  const graticule = useMemo(() => buildGraticuleGeoJSON(), []);
+  const activeBasemap = BASEMAPS.find((b) => b.id === basemapId) || BASEMAPS[0];
+  const selectedLayer = layers.find((l) => l.id === selectedLayerId) || layers[0];
+
+  useEffect(() => {
+    bufferModeRef.current = bufferPickMode;
+    bufferRadiusRef.current = bufferRadiusKm;
+    bufferCategoryRef.current = bufferCategory;
+  }, [bufferPickMode, bufferRadiusKm, bufferCategory]);
+
+  const executeBuffer = async (lng: number, lat: number, radiusKm: number, category: string) => {
+    setBufferLoading(true);
+    try {
+      const resp = await fetch('/api/v1/buffer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lng, lat, radiusKm, category }),
+      });
+      if (!resp.ok) throw new Error('Gagal menjalankan analisis buffer.');
+      const data = (await resp.json()) as BufferAnalysisResult;
+      setBufferResult(data);
+      const map = mapRef.current;
+      if (map && map.getSource('buffer-src')) {
+        (map.getSource('buffer-src') as maplibregl.GeoJSONSource).setData({
+          type: 'FeatureCollection',
+          features: [data.bufferPolygon],
+        });
+      }
+      if (map && map.getSource('buffer-center-src')) {
+        (map.getSource('buffer-center-src') as maplibregl.GeoJSONSource).setData({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              geometry: { type: 'Point', coordinates: [lng, lat] },
+              properties: {},
+            },
+          ],
+        });
+      }
+    } catch (err) {
+      onNotify('Analisis Buffer Gagal', err instanceof Error ? err.message : 'Error tidak diketahui.', 'error');
+    } finally {
+      setBufferLoading(false);
+    }
+  };
+
+  // Initialize MapLibre GL JS with 100% offline vector sources (NO online OSM tiles)
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return;
+
+    const poiLayerCfg = layers.find((l) => l.id === 'pois') || DEFAULT_LAYERS[4];
+    const provLayerCfg = layers.find((l) => l.id === 'provinces') || DEFAULT_LAYERS[0];
+    const riverLayerCfg = layers.find((l) => l.id === 'rivers') || DEFAULT_LAYERS[1];
+    const roadLayerCfg = layers.find((l) => l.id === 'roads') || DEFAULT_LAYERS[2];
+    const railLayerCfg = layers.find((l) => l.id === 'railways') || DEFAULT_LAYERS[3];
+
+    const style: maplibregl.StyleSpecification = {
+      version: 8,
+      name: 'NusaSpasial Offline Vector Style',
+      sources: {
+        graticule: { type: 'geojson', data: graticule },
+        provinces: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: PROVINCE_FEATURES },
+        },
+        rivers: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: RIVER_FEATURES },
+        },
+        roads: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: ROAD_FEATURES },
+        },
+        railways: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: RAILWAY_FEATURES },
+        },
+        pois: {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: POI_FEATURES },
+          cluster: poiLayerCfg.clustered,
+          clusterMaxZoom: 11,
+          clusterRadius: 46,
+        },
+        'buffer-src': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        },
+        'buffer-center-src': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        },
+        'route-src': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        },
+      },
+      layers: [
+        {
+          id: 'bg-water',
+          type: 'background',
+          paint: { 'background-color': activeBasemap.water },
+        },
+        {
+          id: 'graticule-lines',
+          type: 'line',
+          source: 'graticule',
+          paint: {
+            'line-color': activeBasemap.grid,
+            'line-width': 0.8,
+            'line-dasharray': [2, 3],
+          },
+        },
+        {
+          id: 'provinces-fill',
+          type: 'fill',
+          source: 'provinces',
+          layout: { visibility: provLayerCfg.visible ? 'visible' : 'none' },
+          paint: {
+            'fill-color': activeBasemap.land,
+            'fill-opacity': provLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'provinces-outline',
+          type: 'line',
+          source: 'provinces',
+          layout: { visibility: provLayerCfg.visible ? 'visible' : 'none' },
+          paint: {
+            'line-color': provLayerCfg.color,
+            'line-width': provLayerCfg.lineWidth,
+          },
+        },
+        {
+          id: 'rivers-line',
+          type: 'line',
+          source: 'rivers',
+          layout: { visibility: riverLayerCfg.visible ? 'visible' : 'none', 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': riverLayerCfg.color,
+            'line-width': riverLayerCfg.lineWidth,
+            'line-opacity': riverLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'roads-line',
+          type: 'line',
+          source: 'roads',
+          layout: { visibility: roadLayerCfg.visible ? 'visible' : 'none', 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': roadLayerCfg.color,
+            'line-width': [
+              'case',
+              ['==', ['get', 'category'], 'jalan_tol'],
+              roadLayerCfg.lineWidth * 1.25,
+              roadLayerCfg.lineWidth * 0.85,
+            ],
+            'line-opacity': roadLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'railways-line',
+          type: 'line',
+          source: 'railways',
+          layout: { visibility: railLayerCfg.visible ? 'visible' : 'none' },
+          paint: {
+            'line-color': railLayerCfg.color,
+            'line-width': railLayerCfg.lineWidth,
+            'line-dasharray': [4, 2],
+            'line-opacity': railLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'buffer-fill',
+          type: 'fill',
+          source: 'buffer-src',
+          paint: {
+            'fill-color': '#0f766e',
+            'fill-opacity': 0.14,
+          },
+        },
+        {
+          id: 'buffer-outline',
+          type: 'line',
+          source: 'buffer-src',
+          paint: {
+            'line-color': '#0f766e',
+            'line-width': 2,
+            'line-dasharray': [3, 2],
+          },
+        },
+        {
+          id: 'route-casing',
+          type: 'line',
+          source: 'route-src',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#ffffff',
+            'line-width': 7,
+          },
+        },
+        {
+          id: 'route-line',
+          type: 'line',
+          source: 'route-src',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': '#0f766e',
+            'line-width': 4,
+          },
+        },
+        {
+          id: 'pois-clusters',
+          type: 'circle',
+          source: 'pois',
+          filter: ['has', 'point_count'],
+          layout: { visibility: poiLayerCfg.visible ? 'visible' : 'none' },
+          paint: {
+            'circle-color': [
+              'step',
+              ['get', 'point_count'],
+              '#0f766e',
+              6,
+              '#0284c7',
+              15,
+              '#0f172a',
+            ],
+            'circle-radius': ['step', ['get', 'point_count'], 15, 6, 20, 15, 25],
+            'circle-stroke-width': 2.5,
+            'circle-stroke-color': '#ffffff',
+            'circle-opacity': poiLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'pois-points',
+          type: 'circle',
+          source: 'pois',
+          filter: ['!', ['has', 'point_count']],
+          layout: { visibility: poiLayerCfg.visible ? 'visible' : 'none' },
+          paint: {
+            'circle-color': [
+              'match',
+              ['get', 'category'],
+              'transportasi',
+              POI_CATEGORY_COLORS.transportasi,
+              'kesehatan',
+              POI_CATEGORY_COLORS.kesehatan,
+              'pendidikan',
+              POI_CATEGORY_COLORS.pendidikan,
+              'pemerintahan',
+              POI_CATEGORY_COLORS.pemerintahan,
+              'niaga',
+              POI_CATEGORY_COLORS.niaga,
+              'energi',
+              POI_CATEGORY_COLORS.energi,
+              'logistik',
+              POI_CATEGORY_COLORS.logistik,
+              poiLayerCfg.color,
+            ],
+            'circle-radius': 6,
+            'circle-stroke-width': 1.8,
+            'circle-stroke-color': '#ffffff',
+            'circle-opacity': poiLayerCfg.opacity,
+          },
+        },
+        {
+          id: 'buffer-center',
+          type: 'circle',
+          source: 'buffer-center-src',
+          paint: {
+            'circle-color': '#0f766e',
+            'circle-radius': 6,
+            'circle-stroke-width': 3,
+            'circle-stroke-color': '#ffffff',
+          },
+        },
+      ],
+    };
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style,
+      center: [109.9, -7.15],
+      zoom: 6.1,
+      minZoom: 5,
+      maxZoom: 15,
+      attributionControl: false,
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
+    map.addControl(new maplibregl.ScaleControl({ maxWidth: 120, unit: 'metric' }), 'bottom-left');
+
+    const syncLabels = () => {
+      labelMarkersRef.current.forEach((m) => m.remove());
+      labelMarkersRef.current = [];
+
+      const zoom = map.getZoom();
+      setActiveZoom(Number(zoom.toFixed(1)));
+
+      // Crisp offline HTML labels for provinces (no external glyph server required!)
+      if (zoom <= 8.5) {
+        for (const city of [
+          { name: 'Jakarta', lng: 106.83, lat: -6.12 },
+          { name: 'Bandung', lng: 107.61, lat: -6.99 },
+          { name: 'Cirebon', lng: 108.55, lat: -6.62 },
+          { name: 'Semarang', lng: 110.42, lat: -6.88 },
+          { name: 'Yogyakarta', lng: 110.36, lat: -7.9 },
+          { name: 'Surabaya', lng: 112.75, lat: -7.18 },
+          { name: 'Malang', lng: 112.63, lat: -8.08 },
+        ]) {
+          const el = document.createElement('div');
+          el.className =
+            'pointer-events-none select-none rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-slate-700 shadow-xs';
+          el.textContent = city.name;
+          const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+            .setLngLat([city.lng, city.lat])
+            .addTo(map);
+          labelMarkersRef.current.push(marker);
+        }
+      }
+
+      // Numeric count badges for active clusters rendered offline via HTML markers
+      const clusterFeatures = map.queryRenderedFeatures({ layers: ['pois-clusters'] });
+      const seen = new Set<string>();
+      for (const cf of clusterFeatures) {
+        const cid = String(cf.properties?.cluster_id ?? '');
+        if (!cid || seen.has(cid)) continue;
+        seen.add(cid);
+        const count = Number(cf.properties?.point_count ?? 0);
+        const geom = cf.geometry as GeoJSON.Point;
+        if (!geom || !Array.isArray(geom.coordinates)) continue;
+        const el = document.createElement('div');
+        el.className =
+          'pointer-events-none select-none font-mono text-[11px] font-semibold text-white tabular-nums';
+        el.textContent = String(count);
+        const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+          .setLngLat([geom.coordinates[0], geom.coordinates[1]])
+          .addTo(map);
+        labelMarkersRef.current.push(marker);
+      }
+    };
+
+    map.on('load', () => {
+      setMapReady(true);
+      syncLabels();
+    });
+
+    map.on('idle', syncLabels);
+    map.on('moveend', syncLabels);
+    map.on('mousemove', (e: maplibregl.MapMouseEvent) => {
+      setCursorCoord({ lng: Number(e.lngLat.lng.toFixed(4)), lat: Number(e.lngLat.lat.toFixed(4)) });
+    });
+
+    map.on('click', (e: maplibregl.MapMouseEvent) => {
+      if (bufferModeRef.current) {
+        const lng = Number(e.lngLat.lng.toFixed(4));
+        const lat = Number(e.lngLat.lat.toFixed(4));
+        setBufferCenter({ lng, lat });
+        void executeBuffer(lng, lat, bufferRadiusRef.current, bufferCategoryRef.current);
+      }
+    });
+
+    // Zoom into cluster on click
+    map.on('click', 'pois-clusters', async (e: maplibregl.MapLayerMouseEvent) => {
+      if (bufferModeRef.current) return;
+      const features = map.queryRenderedFeatures(e.point, { layers: ['pois-clusters'] });
+      const f = features[0];
+      if (!f) return;
+      const clusterId = f.properties?.cluster_id;
+      const source = map.getSource('pois') as maplibregl.GeoJSONSource;
+      try {
+        const zoom = await source.getClusterExpansionZoom(Number(clusterId));
+        const coords = (f.geometry as GeoJSON.Point).coordinates as [number, number];
+        map.easeTo({ center: coords, zoom });
+      } catch {
+        // ignore expansion errors
+      }
+    });
+
+    // Show clean popup for individual POI
+    map.on('click', 'pois-points', (e: maplibregl.MapLayerMouseEvent) => {
+      if (bufferModeRef.current) return;
+      const f = e.features?.[0];
+      if (!f) return;
+      const coords = (f.geometry as GeoJSON.Point).coordinates as [number, number];
+      const props = f.properties || {};
+      const catLabel = POI_CATEGORY_LABELS[String(props.category)] || String(props.category || '');
+      const wrap = document.createElement('div');
+      wrap.className = 'min-w-[180px]';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'text-xs font-semibold text-slate-900';
+      titleEl.textContent = String(props.name || 'POI');
+      const metaEl = document.createElement('div');
+      metaEl.className = 'mt-1 text-[11px] text-slate-600';
+      metaEl.textContent = `${catLabel} · ${props.city || ''}`;
+      const capEl = document.createElement('div');
+      capEl.className = 'mt-1 text-[11px] text-slate-500';
+      capEl.textContent = String(props.capacity || props.province || '');
+      const coordEl = document.createElement('div');
+      coordEl.className = 'mt-1.5 font-mono text-[10px] text-slate-500 tabular-nums';
+      coordEl.textContent = `${coords[1].toFixed(4)}, ${coords[0].toFixed(4)}`;
+      wrap.append(titleEl, metaEl, capEl, coordEl);
+
+      new maplibregl.Popup({ offset: 12 }).setLngLat(coords).setDOMContent(wrap).addTo(map);
+    });
+
+    // Province click popup
+    map.on('click', 'provinces-fill', (e: maplibregl.MapLayerMouseEvent) => {
+      if (bufferModeRef.current) return;
+      const poiHit = map.queryRenderedFeatures(e.point, { layers: ['pois-points', 'pois-clusters'] });
+      if (poiHit.length > 0) return;
+      const f = e.features?.[0];
+      if (!f) return;
+      const props = f.properties || {};
+      const wrap = document.createElement('div');
+      const titleEl = document.createElement('div');
+      titleEl.className = 'text-xs font-semibold text-slate-900';
+      titleEl.textContent = String(props.name || 'Provinsi');
+      const subEl = document.createElement('div');
+      subEl.className = 'mt-1 text-[11px] text-slate-600 tabular-nums';
+      const pop = Number(props.population || 0).toLocaleString('id-ID');
+      const area = Number(props.areaKm2 || 0).toLocaleString('id-ID');
+      subEl.textContent = `Ibu kota: ${props.city || '-'} · Populasi: ${pop} · Luas: ${area} km²`;
+      wrap.append(titleEl, subEl);
+      new maplibregl.Popup({ offset: 8 }).setLngLat(e.lngLat).setDOMContent(wrap).addTo(map);
+    });
+
+    map.on('mouseenter', 'pois-points', () => {
+      if (!bufferModeRef.current) map.getCanvas().style.cursor = 'pointer';
+    });
+    map.on('mouseleave', 'pois-points', () => {
+      if (!bufferModeRef.current) map.getCanvas().style.cursor = '';
+    });
+    map.on('mouseenter', 'pois-clusters', () => {
+      if (!bufferModeRef.current) map.getCanvas().style.cursor = 'pointer';
+    });
+    map.on('mouseleave', 'pois-clusters', () => {
+      if (!bufferModeRef.current) map.getCanvas().style.cursor = '';
+    });
+
+    mapRef.current = map;
+    return () => {
+      labelMarkersRef.current.forEach((m) => m.remove());
+      labelMarkersRef.current = [];
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Update cursor when buffer pick mode toggles
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = bufferPickMode ? 'crosshair' : '';
+  }, [bufferPickMode]);
+
+  // Apply basemap theme dynamically
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    map.setPaintProperty('bg-water', 'background-color', activeBasemap.water);
+    map.setPaintProperty('graticule-lines', 'line-color', activeBasemap.grid);
+    map.setPaintProperty('provinces-fill', 'fill-color', activeBasemap.land);
+  }, [activeBasemap, mapReady]);
+
+  // Apply dynamic layer style changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+
+    for (const l of layers) {
+      const vis = l.visible ? 'visible' : 'none';
+      if (l.id === 'provinces') {
+        map.setLayoutProperty('provinces-fill', 'visibility', vis);
+        map.setLayoutProperty('provinces-outline', 'visibility', vis);
+        map.setPaintProperty('provinces-fill', 'fill-opacity', l.opacity);
+        map.setPaintProperty('provinces-outline', 'line-color', l.color);
+        map.setPaintProperty('provinces-outline', 'line-width', l.lineWidth);
+      } else if (l.id === 'rivers') {
+        map.setLayoutProperty('rivers-line', 'visibility', vis);
+        map.setPaintProperty('rivers-line', 'line-color', l.color);
+        map.setPaintProperty('rivers-line', 'line-opacity', l.opacity);
+        map.setPaintProperty('rivers-line', 'line-width', l.lineWidth);
+      } else if (l.id === 'roads') {
+        map.setLayoutProperty('roads-line', 'visibility', vis);
+        map.setPaintProperty('roads-line', 'line-color', l.color);
+        map.setPaintProperty('roads-line', 'line-opacity', l.opacity);
+        map.setPaintProperty('roads-line', 'line-width', [
+          'case',
+          ['==', ['get', 'category'], 'jalan_tol'],
+          l.lineWidth * 1.25,
+          l.lineWidth * 0.85,
+        ]);
+      } else if (l.id === 'railways') {
+        map.setLayoutProperty('railways-line', 'visibility', vis);
+        map.setPaintProperty('railways-line', 'line-color', l.color);
+        map.setPaintProperty('railways-line', 'line-opacity', l.opacity);
+        map.setPaintProperty('railways-line', 'line-width', l.lineWidth);
+      } else if (l.id === 'pois') {
+        map.setLayoutProperty('pois-clusters', 'visibility', l.visible && l.clustered ? 'visible' : 'none');
+        map.setLayoutProperty('pois-points', 'visibility', vis);
+        map.setPaintProperty('pois-clusters', 'circle-opacity', l.opacity);
+        map.setPaintProperty('pois-points', 'circle-opacity', l.opacity);
+        // Recreate POI source only if cluster boolean differs
+        const src = map.getSource('pois') as maplibregl.GeoJSONSource & { _options?: { cluster?: boolean } };
+        if (src && typeof src._options?.cluster === 'boolean' && src._options.cluster !== l.clustered) {
+          map.removeLayer('pois-clusters');
+          map.removeLayer('pois-points');
+          map.removeSource('pois');
+          map.addSource('pois', {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: POI_FEATURES },
+            cluster: l.clustered,
+            clusterMaxZoom: 11,
+            clusterRadius: 46,
+          });
+          map.addLayer({
+            id: 'pois-clusters',
+            type: 'circle',
+            source: 'pois',
+            filter: ['has', 'point_count'],
+            layout: { visibility: l.visible && l.clustered ? 'visible' : 'none' },
+            paint: {
+              'circle-color': ['step', ['get', 'point_count'], '#0f766e', 6, '#0284c7', 15, '#0f172a'],
+              'circle-radius': ['step', ['get', 'point_count'], 15, 6, 20, 15, 25],
+              'circle-stroke-width': 2.5,
+              'circle-stroke-color': '#ffffff',
+              'circle-opacity': l.opacity,
+            },
+          });
+          map.addLayer({
+            id: 'pois-points',
+            type: 'circle',
+            source: 'pois',
+            filter: ['!', ['has', 'point_count']],
+            layout: { visibility: vis },
+            paint: {
+              'circle-color': [
+                'match',
+                ['get', 'category'],
+                'transportasi',
+                POI_CATEGORY_COLORS.transportasi,
+                'kesehatan',
+                POI_CATEGORY_COLORS.kesehatan,
+                'pendidikan',
+                POI_CATEGORY_COLORS.pendidikan,
+                'pemerintahan',
+                POI_CATEGORY_COLORS.pemerintahan,
+                'niaga',
+                POI_CATEGORY_COLORS.niaga,
+                'energi',
+                POI_CATEGORY_COLORS.energi,
+                'logistik',
+                POI_CATEGORY_COLORS.logistik,
+                l.color,
+              ],
+              'circle-radius': 6,
+              'circle-stroke-width': 1.8,
+              'circle-stroke-color': '#ffffff',
+              'circle-opacity': l.opacity,
+            },
+          });
+        }
+      }
+    }
+  }, [layers, mapReady]);
+
+  // Run initial buffer quietly once map loads so user sees live capabilities quickly
+  const runSearch = async () => {
+    setSearchLoading(true);
+    try {
+      const params = new URLSearchParams({ q: searchQuery, category: searchCategory, limit: '25' });
+      const resp = await fetch(`/api/v1/search?${params.toString()}`);
+      if (!resp.ok) throw new Error('Pencarian gagal.');
+      const data = (await resp.json()) as { features: GeoJSON.Feature[] };
+      setSearchResults(data.features);
+    } catch (err) {
+      onNotify('Pencarian Gagal', err instanceof Error ? err.message : 'Error pencarian.', 'error');
+    } finally {
+      setSearchLoading(false);
+    }
+  };
+
+  const runRouting = async () => {
+    setRouteLoading(true);
+    try {
+      const params = new URLSearchParams({ from: routeFrom, to: routeTo, mode: routeMode });
+      const resp = await fetch(`/api/v1/routing?${params.toString()}`);
+      if (!resp.ok) throw new Error('Rute tidak ditemukan.');
+      const data = (await resp.json()) as RouteResult;
+      setRouteResult(data);
+      const map = mapRef.current;
+      if (map && map.getSource('route-src')) {
+        (map.getSource('route-src') as maplibregl.GeoJSONSource).setData({
+          type: 'FeatureCollection',
+          features: [data.geometry],
+        });
+        const coords = data.geometry.geometry.coordinates as [number, number][];
+        if (coords.length > 0) {
+          const bounds = coords.reduce(
+            (b, c) => b.extend(c),
+            new maplibregl.LngLatBounds(coords[0], coords[0])
+          );
+          map.fitBounds(bounds, { padding: 80, maxZoom: 11 });
+        }
+      }
+      onNotify(
+        'Rute Dihitung',
+        `${data.origin.name} → ${data.destination.name}: ${data.distanceKm} km (±${data.estimatedMinutes} menit).`,
+        'info'
+      );
+    } catch (err) {
+      onNotify('Routing Gagal', err instanceof Error ? err.message : 'Error routing.', 'error');
+    } finally {
+      setRouteLoading(false);
+    }
+  };
+
+  const clearBuffer = () => {
+    setBufferResult(null);
+    const map = mapRef.current;
+    if (map?.getSource('buffer-src')) {
+      (map.getSource('buffer-src') as maplibregl.GeoJSONSource).setData({
+        type: 'FeatureCollection',
+        features: [],
+      });
+    }
+    if (map?.getSource('buffer-center-src')) {
+      (map.getSource('buffer-center-src') as maplibregl.GeoJSONSource).setData({
+        type: 'FeatureCollection',
+        features: [],
+      });
+    }
+  };
+
+  const clearRoute = () => {
+    setRouteResult(null);
+    const map = mapRef.current;
+    if (map?.getSource('route-src')) {
+      (map.getSource('route-src') as maplibregl.GeoJSONSource).setData({
+        type: 'FeatureCollection',
+        features: [],
+      });
+    }
+  };
+
+  const updateLayer = (id: LayerDefinition['id'], patch: Partial<LayerDefinition>) => {
+    onLayersChange(layers.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  };
+
+  const downloadFile = async (format: 'geojson' | 'shapefile') => {
+    setExporting(true);
+    try {
+      const url =
+        format === 'geojson'
+          ? `/api/v1/export/geojson?layerId=${selectedLayerId}`
+          : `/api/v1/export/shapefile?category=semua`;
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error('Gagal mengekspor data.');
+      const blob = await resp.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = format === 'geojson' ? `nusaspasial_${selectedLayerId}.geojson` : 'nusaspasial_pois_semua.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(a.href);
+      onNotify(
+        'Ekspor Berhasil',
+        format === 'geojson'
+          ? `Layer ${selectedLayer.name} diunduh sebagai GeoJSON.`
+          : 'Paket ESRI Shapefile (.shp, .shx, .dbf, .prj) berhasil diunduh.',
+        'info'
+      );
+    } catch (err) {
+      onNotify('Ekspor Gagal', err instanceof Error ? err.message : 'Error ekspor.', 'error');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const downloadBufferGeoJSON = () => {
+    if (!bufferResult) return;
+    const fc = {
+      type: 'FeatureCollection',
+      features: [bufferResult.bufferPolygon, ...bufferResult.features],
+    };
+    const blob = new Blob([JSON.stringify(fc, null, 2)], { type: 'application/geo+json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `buffer_${bufferResult.radiusKm}km.geojson`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const flyToFeature = (f: { geometry: GeoJSON.Geometry }) => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (f.geometry.type === 'Point') {
+      const [lng, lat] = f.geometry.coordinates as [number, number];
+      map.flyTo({ center: [lng, lat], zoom: 12 });
+    } else if (f.geometry.type === 'LineString') {
+      const coords = f.geometry.coordinates as [number, number][];
+      if (coords.length > 0) {
+        const bounds = coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
+        map.fitBounds(bounds, { padding: 70 });
+      }
+    } else if (f.geometry.type === 'Polygon') {
+      const coords = (f.geometry.coordinates as [number, number][][])[0];
+      if (coords.length > 0) {
+        const bounds = coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
+        map.fitBounds(bounds, { padding: 60 });
+      }
+    }
+  };
+
+  return (
+    <div className="flex h-[calc(100vh-118px)] min-h-[600px] flex-col gap-4 lg:flex-row">
+      {/* Main Interactive Vector Map Viewport */}
+      <div className="relative flex-1 overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div ref={mapContainerRef} className="h-full w-full" />
+
+        {/* Top-left Quick Region Jump */}
+        <div className="pointer-events-auto absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-xs">
+          {QUICK_VIEWS.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              onClick={() => mapRef.current?.flyTo({ center: v.center, zoom: v.zoom })}
+              className="whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Bottom-right Map Coordinate & Mode Bar */}
+        <div className="pointer-events-auto absolute right-3 bottom-3 z-10 flex items-center gap-3 rounded-lg border border-slate-200 bg-white/95 px-3 py-1.5 text-[11px] text-slate-600 shadow-xs backdrop-blur-xs">
+          <span className="font-mono tabular-nums">
+            {cursorCoord.lat.toFixed(4)}, {cursorCoord.lng.toFixed(4)}
+          </span>
+          <span aria-hidden="true" className="text-slate-300">
+            ·
+          </span>
+          <span className="font-mono tabular-nums">Zoom {activeZoom}</span>
+          <span aria-hidden="true" className="text-slate-300">
+            ·
+          </span>
+          <span className="text-slate-700">Vektor Offline PostGIS</span>
+        </div>
+
+        {/* Compact POI Legend */}
+        <div className="pointer-events-auto absolute bottom-10 left-3 z-10 hidden max-w-xs rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-[11px] shadow-xs backdrop-blur-xs sm:block">
+          <div className="mb-1.5 font-medium text-slate-800">Legenda POI Jawa</div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+            {Object.entries(POI_CATEGORY_LABELS).map(([k, label]) => (
+              <div key={k} className="flex items-center gap-1.5 text-slate-600">
+                <span
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white"
+                  style={{ backgroundColor: POI_CATEGORY_COLORS[k] }}
+                />
+                <span className="truncate">{label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {bufferPickMode && (
+          <div className="pointer-events-auto absolute top-14 left-3 z-10 flex items-center gap-2 rounded-lg border border-teal-700/25 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-900 shadow-xs">
+            <Radar className="h-3.5 w-3.5" />
+            Klik titik mana pun di peta untuk analisis buffer {bufferRadiusKm} km
+            <button
+              type="button"
+              onClick={() => setBufferPickMode(false)}
+              className="ml-1 rounded p-0.5 hover:bg-teal-100"
+              aria-label="Tutup mode pilih titik"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Right Technical GIS Inspector Panel */}
+      <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white lg:w-[340px]">
+        {/* Panel Tabs */}
+        <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50/70 p-1">
+          {[
+            { id: 'layers' as const, label: 'Layer', icon: Layers },
+            { id: 'buffer' as const, label: 'Buffer', icon: Radar },
+            { id: 'routing' as const, label: 'Rute', icon: Navigation },
+            { id: 'search' as const, label: 'Cari', icon: Search },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = panelTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setPanelTab(t.id)}
+                className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-2 text-xs font-medium transition-colors ${
+                  active ? 'bg-white text-teal-800 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4">
+          {panelTab === 'layers' && (
+            <div className="space-y-5">
+              {/* Custom Basemap Selector */}
+              <section>
+                <h3 className="mb-2 text-xs font-semibold text-slate-900">Basemap Kustom Mandiri</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {BASEMAPS.map((bm) => (
+                    <button
+                      key={bm.id}
+                      type="button"
+                      onClick={() => setBasemapId(bm.id)}
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                        basemapId === bm.id
+                          ? 'border-teal-700 bg-teal-50/70 text-teal-900'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        className="h-4 w-4 shrink-0 rounded border border-slate-300"
+                        style={{ backgroundColor: bm.water }}
+                      />
+                      <span className="truncate">{bm.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Layer Visibility List */}
+              <section className="border-t border-slate-100 pt-4">
+                <h3 className="mb-2 text-xs font-semibold text-slate-900">Lapisan Vektor</h3>
+                <div className="space-y-1.5">
+                  {layers.map((layer) => (
+                    <div
+                      key={layer.id}
+                      onClick={() => setSelectedLayerId(layer.id)}
+                      className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 transition-colors ${
+                        selectedLayerId === layer.id
+                          ? 'border-teal-700/40 bg-teal-50/40'
+                          : 'border-slate-200/80 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: layer.color }}
+                          />
+                          <span className="truncate text-xs font-medium text-slate-900">{layer.name}</span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                          {layer.geometryType} · {layer.count} fitur
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateLayer(layer.id, { visible: !layer.visible });
+                        }}
+                        className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                        aria-label={layer.visible ? 'Sembunyikan layer' : 'Tampilkan layer'}
+                      >
+                        {layer.visible ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4 text-slate-400" />}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Dynamic Styling Controls */}
+              <section className="border-t border-slate-100 pt-4">
+                <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-teal-700" />
+                  Gaya Dinamis: {selectedLayer.name}
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium text-slate-600">Warna Layer</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {COLOR_SWATCHES.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => updateLayer(selectedLayer.id, { color: hex })}
+                          className={`h-6 w-6 rounded-full border-2 transition-transform hover:scale-110 ${
+                            selectedLayer.color === hex ? 'border-slate-900' : 'border-white shadow-xs'
+                          }`}
+                          style={{ backgroundColor: hex }}
+                          aria-label={`Pilih warna ${hex}`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-slate-600">
+                      <span>Opasitas</span>
+                      <span className="font-mono tabular-nums">{Math.round(selectedLayer.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={selectedLayer.opacity}
+                      onChange={(e) => updateLayer(selectedLayer.id, { opacity: Number(e.target.value) })}
+                      className="w-full accent-teal-700"
+                    />
+                  </div>
+
+                  {selectedLayer.geometryType !== 'Point' && (
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px] text-slate-600">
+                        <span>Ketebalan Garis</span>
+                        <span className="font-mono tabular-nums">{selectedLayer.lineWidth.toFixed(1)} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.5}
+                        max={6}
+                        step={0.2}
+                        value={selectedLayer.lineWidth}
+                        onChange={(e) => updateLayer(selectedLayer.id, { lineWidth: Number(e.target.value) })}
+                        className="w-full accent-teal-700"
+                      />
+                    </div>
+                  )}
+
+                  {selectedLayer.id === 'pois' && (
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                      <span className="font-medium text-slate-700">Clustering Titik Real-Time</span>
+                      <input
+                        type="checkbox"
+                        checked={selectedLayer.clustered}
+                        onChange={(e) => updateLayer('pois', { clustered: e.target.checked })}
+                        className="h-4 w-4 accent-teal-700"
+                      />
+                    </label>
+                  )}
+                </div>
+              </section>
+
+              {/* Export Section */}
+              <section className="border-t border-slate-100 pt-4">
+                <h3 className="mb-2 text-xs font-semibold text-slate-900">Ekspor Data Spasial</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => downloadFile('geojson')}
+                    className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    GeoJSON
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => downloadFile('shapefile')}
+                    className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-teal-700 px-3 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Shapefile
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {panelTab === 'buffer' && (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">Analisis Jangkauan Buffer</h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Hitung jumlah infrastruktur di dalam radius geodesic dari koordinat pilihan.
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBufferPickMode((v) => !v)}
+                  className={`flex-1 whitespace-nowrap rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+                    bufferPickMode
+                      ? 'border-teal-700 bg-teal-700 text-white'
+                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {bufferPickMode ? 'Sedang Memilih Titik…' : 'Pilih Titik di Peta'}
+                </button>
+                {bufferResult && (
+                  <button
+                    type="button"
+                    onClick={clearBuffer}
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                  >
+                    Hapus
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-600">Lintang (Lat)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={bufferCenter.lat}
+                    onChange={(e) => setBufferCenter((c) => ({ ...c, lat: Number(e.target.value) }))}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs tabular-nums focus:border-teal-700 focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-slate-600">Bujur (Lng)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={bufferCenter.lng}
+                    onChange={(e) => setBufferCenter((c) => ({ ...c, lng: Number(e.target.value) }))}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs tabular-nums focus:border-teal-700 focus:outline-none"
+                  />
+                </label>
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-xs text-slate-600">
+                  <span>Radius Buffer</span>
+                  <span className="font-mono font-medium text-slate-900 tabular-nums">{bufferRadiusKm} km</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={100}
+                  step={1}
+                  value={bufferRadiusKm}
+                  onChange={(e) => setBufferRadiusKm(Number(e.target.value))}
+                  className="w-full accent-teal-700"
+                />
+              </div>
+
+              <label className="block text-xs">
+                <span className="mb-1 block text-[11px] text-slate-600">Filter Kategori POI</span>
+                <select
+                  value={bufferCategory}
+                  onChange={(e) => setBufferCategory(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-teal-700 focus:outline-none"
+                >
+                  <option value="semua">Semua Kategori</option>
+                  {Object.entries(POI_CATEGORY_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                disabled={bufferLoading}
+                onClick={() => executeBuffer(bufferCenter.lng, bufferCenter.lat, bufferRadiusKm, bufferCategory)}
+                className="w-full rounded-lg bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                {bufferLoading ? 'Menghitung Buffer…' : 'Jalankan Analisis Buffer'}
+              </button>
+
+              {bufferResult && (
+                <div className="space-y-3 border-t border-slate-200 pt-4">
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-lg bg-slate-50 p-2.5">
+                      <div className="text-[11px] text-slate-500">POI Tertangkap</div>
+                      <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                        {bufferResult.matchedCount}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-2.5">
+                      <div className="text-[11px] text-slate-500">Luas Zona</div>
+                      <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                        {bufferResult.areaKm2.toLocaleString('id-ID')} km²
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={downloadBufferGeoJSON}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Unduh GeoJSON
+                    </button>
+                    {onSaveAnalysis && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveAnalysis({
+                            title: `Buffer ${bufferResult.radiusKm} km (${bufferResult.center.lat.toFixed(2)}, ${bufferResult.center.lng.toFixed(2)})`,
+                            analysisType: 'buffer',
+                            summary: `${bufferResult.matchedCount} titik POI di area seluas ${bufferResult.areaKm2} km².`,
+                            lat: bufferResult.center.lat,
+                            lng: bufferResult.center.lng,
+                            radiusKm: bufferResult.radiusKm,
+                          })
+                        }
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-teal-700/40 px-2.5 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-50"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        Simpan
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+                    {bufferResult.features.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-slate-500">
+                        Tidak ada POI pada radius {bufferResult.radiusKm} km. Perbesar radius untuk hasil lebih luas.
+                      </div>
+                    ) : (
+                      bufferResult.features.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => flyToFeature(f)}
+                          className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-slate-50"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="truncate font-medium text-slate-900">{f.properties.name}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {POI_CATEGORY_LABELS[f.properties.category]} · {f.properties.city}
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] text-teal-700 tabular-nums">
+                            {f.distanceKm} km
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {panelTab === 'routing' && (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">Routing Jaringan Jalan Jawa</h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Hitung rute tercepat atau terpendek antarkota menggunakan algoritma Dijkstra.
+                </p>
+              </div>
+
+              <label className="block text-xs">
+                <span className="mb-1 block text-[11px] text-slate-600">Titik Asal</span>
+                <select
+                  value={routeFrom}
+                  onChange={(e) => setRouteFrom(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-teal-700 focus:outline-none"
+                >
+                  {ROUTE_NODES.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.name} ({n.province})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block text-xs">
+                <span className="mb-1 block text-[11px] text-slate-600">Titik Tujuan</span>
+                <select
+                  value={routeTo}
+                  onChange={(e) => setRouteTo(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-teal-700 focus:outline-none"
+                >
+                  {ROUTE_NODES.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.name} ({n.province})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setRouteMode('fastest')}
+                  className={`rounded-md py-1.5 text-xs font-medium ${
+                    routeMode === 'fastest' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Tercepat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRouteMode('shortest')}
+                  className={`rounded-md py-1.5 text-xs font-medium ${
+                    routeMode === 'shortest' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Terpendek
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={routeLoading}
+                  onClick={runRouting}
+                  className="flex-1 rounded-lg bg-teal-700 px-3 py-2 text-xs font-medium text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  {routeLoading ? 'Menghitung…' : 'Hitung Rute'}
+                </button>
+                {routeResult && (
+                  <button
+                    type="button"
+                    onClick={clearRoute}
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+
+              {routeResult && (
+                <div className="space-y-3 border-t border-slate-200 pt-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded-lg bg-slate-50 p-2.5">
+                      <div className="text-[11px] text-slate-500">Total Jarak</div>
+                      <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                        {routeResult.distanceKm} km
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 p-2.5">
+                      <div className="text-[11px] text-slate-500">Estimasi Waktu</div>
+                      <div className="mt-0.5 font-mono text-lg font-semibold text-slate-900 tabular-nums">
+                        {Math.floor(routeResult.estimatedMinutes / 60)}j {routeResult.estimatedMinutes % 60}m
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="max-h-60 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+                    {routeResult.steps.map((s, idx) => (
+                      <div key={idx} className="px-3 py-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-medium text-slate-900">
+                          <Compass className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+                          <span className="truncate">
+                            {s.from} → {s.to}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 pl-5 font-mono text-[11px] text-slate-500 tabular-nums">
+                          {s.distanceKm} km · rata-rata {s.speedKmh} km/jam
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {panelTab === 'search' && (
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-900">Pencarian Spasial Offline</h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Cari nama kota, pelabuhan, stasiun, rumah sakit, kampus, atau jalan tol di Jawa.
+                </p>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void runSearch();
+                  }}
+                  placeholder="Contoh: Pelabuhan, Tol, Bandung…"
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-teal-700 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void runSearch()}
+                  className="rounded-lg bg-teal-700 px-3 py-2 text-xs font-medium text-white hover:bg-teal-800"
+                >
+                  Cari
+                </button>
+              </div>
+
+              <select
+                value={searchCategory}
+                onChange={(e) => setSearchCategory(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-teal-700 focus:outline-none"
+              >
+                <option value="semua">Semua Kategori</option>
+                {Object.entries(POI_CATEGORY_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+                <option value="jalan_tol">Jalan Tol</option>
+                <option value="jalan_arteri">Jalan Arteri</option>
+                <option value="rel">Jalur Kereta</option>
+                <option value="sungai">Sungai</option>
+                <option value="provinsi">Provinsi</option>
+              </select>
+
+              <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200">
+                {searchLoading ? (
+                  <div className="p-4 text-center text-xs text-slate-500">Mencari indeks spasial…</div>
+                ) : searchResults.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500">
+                    Masukkan kata kunci lalu tekan Cari untuk menemukan fitur geospasial.
+                  </div>
+                ) : (
+                  searchResults.map((f, idx) => {
+                    const p = f.properties || {};
+                    return (
+                      <button
+                        key={String(p.id || idx)}
+                        type="button"
+                        onClick={() => flyToFeature(f)}
+                        className="flex w-full items-start gap-2 px-3 py-2.5 text-left text-xs hover:bg-slate-50"
+                      >
+                        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-700" />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-slate-900">{String(p.name || '-')}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {POI_CATEGORY_LABELS[String(p.category)] || String(p.category || '')} · {String(p.city || '')},{' '}
+                            {String(p.province || '')}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

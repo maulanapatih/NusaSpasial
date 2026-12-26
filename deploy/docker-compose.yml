@@ -1,0 +1,66 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: nusaspasial-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nusaspasial}
+      POSTGRES_USER: ${POSTGRES_USER:-nusaspasial_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=2GB"
+      - "-c"
+      - "effective_cache_size=6GB"
+      - "-c"
+      - "maintenance_work_mem=512MB"
+      - "-c"
+      - "work_mem=32MB"
+      - "-c"
+      - "random_page_cost=1.1"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgis_tuning.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ../osm-data:/data/osm:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nusaspasial_app} -d ${POSTGRES_DB:-nusaspasial}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: nusaspasial-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "1gb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redisdata:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  tiles:
+    image: ghcr.io/maplibre/martin:v0.14.2
+    container_name: nusaspasial-tiles
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-nusaspasial_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-nusaspasial}
+    ports:
+      - "3001:3000"
+
+volumes:
+  pgdata:
+  redisdata:

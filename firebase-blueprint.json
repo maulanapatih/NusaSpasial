@@ -1,0 +1,143 @@
+{
+  "entities": {
+    "User": {
+      "title": "Pengguna",
+      "description": "Profil pengguna platform NusaSpasial beserta peran RBAC dan paket langganan.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "analyst", "developer", "viewer"] },
+        "plan": { "type": "string", "enum": ["gratis", "pro", "enterprise"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "plan", "createdAt", "updatedAt"]
+    },
+    "LayerConfig": {
+      "title": "Konfigurasi Layer Peta",
+      "description": "Preferensi gaya visual dinamis layer peta vektor milik pengguna.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "layerId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "color": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^#[0-9a-fA-F]{3,8}$" },
+        "opacity": { "type": "number" },
+        "lineWidth": { "type": "number" },
+        "visible": { "type": "boolean" },
+        "clustered": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "layerId", "name", "color", "opacity", "lineWidth", "visible", "clustered", "updatedAt"]
+    },
+    "ApiKeyMeta": {
+      "title": "Metadata Kunci API",
+      "description": "Metadata kunci API tanpa menyimpan kunci mentah.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "prefix": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "scope": { "type": "string", "enum": ["read", "write", "admin"] },
+        "rateLimitPerMin": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "prefix", "scope", "rateLimitPerMin", "status", "createdAt", "updatedAt"]
+    },
+    "WebhookEndpoint": {
+      "title": "Endpoint Webhook",
+      "description": "Konfigurasi webhook pengguna untuk notifikasi event real-time.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "url": { "type": "string", "minLength": 10, "maxLength": 300, "pattern": "^https?://.+" },
+        "events": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "paused"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "url", "events", "status", "createdAt", "updatedAt"]
+    },
+    "SavedAnalysis": {
+      "title": "Analisis Spasial Tersimpan",
+      "description": "Hasil analisis buffer atau rute yang disimpan pengguna.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "analysisType": { "type": "string", "enum": ["buffer", "route"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "radiusKm": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "analysisType", "summary", "lat", "lng", "radiusKm", "createdAt"]
+    },
+    "Subscription": {
+      "title": "Langganan",
+      "description": "Catatan paket langganan dan kuota pengguna.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "enum": ["gratis", "pro", "enterprise"] },
+        "billingCycle": { "type": "string", "enum": ["bulanan", "tahunan"] },
+        "status": { "type": "string", "enum": ["active", "canceled"] },
+        "monthlyQuota": { "type": "number" },
+        "priceIdr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "planId", "billingCycle", "status", "monthlyQuota", "priceIdr", "createdAt", "updatedAt"]
+    },
+    "UserNotification": {
+      "title": "Notifikasi",
+      "description": "Notifikasi instan pengguna dan peringatan sistem.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "severity": { "type": "string", "enum": ["info", "warning", "error"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "message", "severity", "read", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Dokumen profil pengguna privat beserta peran RBAC."
+    },
+    "/layer_configs/{docId}": {
+      "schema": { "$ref": "#/entities/LayerConfig" },
+      "description": "Konfigurasi gaya visual layer peta dinamis per pengguna."
+    },
+    "/api_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/ApiKeyMeta" },
+      "description": "Metadata kunci API milik pengguna."
+    },
+    "/webhooks/{webhookId}": {
+      "schema": { "$ref": "#/entities/WebhookEndpoint" },
+      "description": "Daftar endpoint webhook milik pengguna."
+    },
+    "/saved_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/SavedAnalysis" },
+      "description": "Riwayat analisis buffer dan routing tersimpan."
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Data langganan pengguna."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Notifikasi pengguna."
+    }
+  }
+}
