@@ -13,7 +13,7 @@ import {
   BarChart3,
   Code2,
   KeyRound,
-  LogIn,
+  Loader2,
   LogOut,
   Map as MapIcon,
   Menu,
@@ -32,6 +32,7 @@ import {
 } from './lib/firebase.ts';
 import { DEFAULT_LAYERS, type LayerDefinition } from './shared/javaSpatialData.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { AuthGate, type LocalAuthUser } from './components/AuthGate.tsx';
 import { MapStudioView } from './components/MapStudioView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { DeveloperPortalView } from './components/DeveloperPortalView.tsx';
@@ -69,8 +70,11 @@ export default function App() {
   const [layers, setLayers] = useState<LayerDefinition[]>(DEFAULT_LAYERS);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Firebase Auth & RBAC state
+  // Unified auth state (Firebase Google OAuth2 OR server-verified scrypt+JWT in React memory)
   const [user, setUser] = useState<User | null>(null);
+  const [localUser, setLocalUser] = useState<LocalAuthUser | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [userRole, setUserRole] = useState<string>('viewer');
   const [userPlan, setUserPlan] = useState<'gratis' | 'pro' | 'enterprise'>('gratis');
   const [billingCycle, setBillingCycle] = useState<'bulanan' | 'tahunan'>('bulanan');
@@ -100,10 +104,13 @@ export default function App() {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setUser(fbUser);
+      setAuthChecking(false);
       if (!fbUser) {
-        setUserRole('viewer');
         return;
       }
+      // Google session supersedes any temporary local session
+      setLocalUser(null);
+      setSessionToken(null);
 
       const userRef = doc(db, 'users', fbUser.uid);
       try {
@@ -142,10 +149,17 @@ export default function App() {
       }
     });
     return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Live WebSocket connection to Express server on same port
+  const isAuthenticated = Boolean(user || localUser);
+
+  // Live WebSocket connection to Express server on same port (only once authenticated)
   useEffect(() => {
+    if (!isAuthenticated) {
+      setWsConnected(false);
+      return;
+    }
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -216,19 +230,40 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [notify]);
+  }, [notify, isAuthenticated]);
 
   const handleSignIn = async () => {
     try {
       await signInWithGoogle();
       notify('Berhasil Masuk', 'Akun Google terhubung untuk sinkronisasi cloud.', 'info');
     } catch (err) {
-      notify('Login Dibatalkan', err instanceof Error ? err.message : 'Gagal masuk.', 'warning');
+      const msg = err instanceof Error ? err.message : 'Gagal masuk.';
+      notify('Login Dibatalkan', msg, 'warning');
+      throw err;
     }
   };
 
+  const handleLocalAuthenticated = (authenticatedUser: LocalAuthUser, token: string) => {
+    setLocalUser(authenticatedUser);
+    setSessionToken(token);
+    setUserRole(authenticatedUser.role);
+    setUserPlan(authenticatedUser.plan);
+    const label =
+      authenticatedUser.provider === 'admin-bootstrap'
+        ? 'Akun admin pertama kali berhasil diaktifkan.'
+        : `Selamat datang, ${authenticatedUser.displayName}.`;
+    notify('Berhasil Masuk', label, 'info');
+  };
+
   const handleSignOut = async () => {
-    await logOut();
+    if (user) {
+      await logOut();
+    }
+    setLocalUser(null);
+    setSessionToken(null);
+    setUserRole('viewer');
+    setUserPlan('gratis');
+    setActiveNav('map');
     notify('Keluar Akun', 'Sesi Anda telah ditutup.', 'info');
   };
 
@@ -353,6 +388,26 @@ export default function App() {
   };
 
   const currentNav = NAV_ITEMS.find((n) => n.id === activeNav) || NAV_ITEMS[0];
+  const activeDisplayName = user?.displayName || localUser?.displayName || user?.email || localUser?.email || 'Pengguna';
+  const effectiveRole = user ? userRole : localUser?.role || 'viewer';
+  const effectivePlan = user ? userPlan : localUser?.plan || userPlan;
+
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-slate-50 text-slate-600">
+        <Loader2 className="h-6 w-6 animate-spin text-teal-700" />
+        <p className="text-xs font-medium">Memeriksa sesi autentikasi NusaSpasial...</p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <ErrorBoundary>
+        <AuthGate onGoogleSignIn={handleSignIn} onAuthenticated={handleLocalAuthenticated} />
+      </ErrorBoundary>
+    );
+  }
 
   return (
     <div className="flex h-full min-h-screen bg-slate-50 text-slate-900">
@@ -457,30 +512,22 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
-            {user ? (
-              <div className="flex items-center gap-3">
-                <span className="hidden text-xs text-slate-600 sm:inline">
-                  {user.displayName || user.email}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Keluar
-                </button>
+            <div className="flex items-center gap-2.5">
+              <div className="hidden text-right sm:block">
+                <div className="text-xs font-medium text-slate-800">{activeDisplayName}</div>
+                <div className="font-mono text-[10px] font-medium tracking-wider text-teal-700 uppercase">
+                  {effectiveRole}
+                </div>
               </div>
-            ) : (
               <button
                 type="button"
-                onClick={() => void handleSignIn()}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
-                <LogIn className="h-3.5 w-3.5" />
-                Masuk
+                <LogOut className="h-3.5 w-3.5" />
+                Keluar
               </button>
-            )}
+            </div>
           </div>
         </header>
 
@@ -509,8 +556,10 @@ export default function App() {
             {activeNav === 'admin' && (
               <AdminSystemView
                 user={user}
-                userRole={userRole}
-                userPlan={userPlan}
+                localUser={localUser}
+                sessionToken={sessionToken}
+                userRole={effectiveRole}
+                userPlan={effectivePlan}
                 billingCycle={billingCycle}
                 onChangePlan={handleChangePlan}
                 onSignIn={handleSignIn}

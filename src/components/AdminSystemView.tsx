@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { DEPLOY_FILES } from '../shared/deployTemplates.ts';
+import type { LocalAuthUser } from './AuthGate.tsx';
 
 interface TestRunResponse {
   summary: { total: number; passed: number; failed: number; executedAt: string };
@@ -21,6 +22,8 @@ interface TestRunResponse {
 
 interface AdminSystemViewProps {
   user: User | null;
+  localUser?: LocalAuthUser | null;
+  sessionToken?: string | null;
   userRole: string;
   userPlan: 'gratis' | 'pro' | 'enterprise';
   billingCycle: 'bulanan' | 'tahunan';
@@ -61,6 +64,8 @@ const PLANS = [
 
 export function AdminSystemView({
   user,
+  localUser = null,
+  sessionToken = null,
   userRole,
   userPlan,
   billingCycle,
@@ -71,6 +76,30 @@ export function AdminSystemView({
   const [tab, setTab] = useState<'deploy' | 'tests' | 'billing' | 'users'>('deploy');
   const [selectedFileId, setSelectedFileId] = useState(DEPLOY_FILES[0].id);
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
+  const [serverAccounts, setServerAccounts] = useState<LocalAuthUser[]>([]);
+
+  useEffect(() => {
+    if (tab !== 'users' || !sessionToken || userRole !== 'admin') return;
+    let active = true;
+    const loadAccounts = async () => {
+      try {
+        const resp = await fetch('/api/v1/auth/accounts', {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        });
+        if (!resp.ok) return;
+        const data = (await resp.json()) as { accounts?: LocalAuthUser[] };
+        if (active && Array.isArray(data.accounts)) {
+          setServerAccounts(data.accounts);
+        }
+      } catch {
+        // ignore if unreachable
+      }
+    };
+    void loadAccounts();
+    return () => {
+      active = false;
+    };
+  }, [tab, sessionToken, userRole]);
 
   const [testing, setTesting] = useState(false);
   const [testRun, setTestRun] = useState<TestRunResponse | null>(null);
@@ -343,7 +372,7 @@ export function AdminSystemView({
             Autentikasi terintegrasi Google OAuth2 dengan pemisahan peran Admin, Analis GIS, Developer, dan Viewer.
           </p>
 
-          {!user ? (
+          {!user && !localUser ? (
             <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-6 text-center">
               <p className="text-sm font-medium text-slate-900">Masuk untuk Menyinkronkan Profil &amp; Preferensi</p>
               <p className="mt-1 text-xs text-slate-600">
@@ -358,29 +387,71 @@ export function AdminSystemView({
               </button>
             </div>
           ) : (
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-y border-slate-200 bg-slate-50/70 text-[11px] font-medium text-slate-600">
-                  <tr>
-                    <th className="py-2.5 pr-3">Nama</th>
-                    <th className="px-3 py-2.5">Email</th>
-                    <th className="px-3 py-2.5">Peran RBAC</th>
-                    <th className="px-3 py-2.5">Paket</th>
-                    <th className="py-2.5 pl-3">Verifikasi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  <tr>
-                    <td className="py-3 pr-3 font-medium text-slate-900">{user.displayName || 'Pengguna'}</td>
-                    <td className="px-3 py-3 font-mono text-slate-600">{user.email}</td>
-                    <td className="px-3 py-3 font-medium text-teal-800 uppercase">{userRole}</td>
-                    <td className="px-3 py-3 text-slate-700 uppercase">{userPlan}</td>
-                    <td className="py-3 pl-3 text-emerald-700">
-                      {user.emailVerified ? 'OAuth2 Terverifikasi' : 'Menunggu Verifikasi'}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+            <div className="mt-4 space-y-5">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-y border-slate-200 bg-slate-50/70 text-[11px] font-medium text-slate-600">
+                    <tr>
+                      <th className="py-2.5 pr-3">Nama</th>
+                      <th className="px-3 py-2.5">Email</th>
+                      <th className="px-3 py-2.5">Peran RBAC</th>
+                      <th className="px-3 py-2.5">Paket</th>
+                      <th className="py-2.5 pl-3">Metode Autentikasi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="py-3 pr-3 font-medium text-slate-900">
+                        {user?.displayName || localUser?.displayName || 'Pengguna'}
+                      </td>
+                      <td className="px-3 py-3 font-mono text-slate-600">{user?.email || localUser?.email}</td>
+                      <td className="px-3 py-3 font-medium text-teal-800 uppercase">{userRole}</td>
+                      <td className="px-3 py-3 text-slate-700 uppercase">{userPlan}</td>
+                      <td className="py-3 pl-3 text-emerald-700">
+                        {user
+                          ? user.emailVerified
+                            ? 'OAuth2 Google Terverifikasi'
+                            : 'Menunggu Verifikasi'
+                          : localUser?.provider === 'admin-bootstrap'
+                            ? 'Admin Pertama Kali (scrypt + JWT)'
+                            : localUser?.provider === 'admin-env'
+                              ? 'Admin Server (ENV + JWT)'
+                              : 'Email & Sandi (scrypt + JWT)'}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {userRole === 'admin' && serverAccounts.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-xs font-semibold text-slate-800">
+                    Daftar Akun Terdaftar di Server ({serverAccounts.length})
+                  </h4>
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2">Nama</th>
+                          <th className="px-3 py-2">Email</th>
+                          <th className="px-3 py-2">Peran</th>
+                          <th className="px-3 py-2">Paket</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {serverAccounts.map((acc) => (
+                          <tr key={acc.uid}>
+                            <td className="px-3 py-2 font-medium text-slate-900">{acc.displayName}</td>
+                            <td className="px-3 py-2 font-mono text-slate-600">{acc.email}</td>
+                            <td className="px-3 py-2 font-medium text-teal-800 uppercase">{acc.role}</td>
+                            <td className="px-3 py-2 text-slate-600 uppercase">{acc.plan}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

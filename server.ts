@@ -33,6 +33,8 @@ dotenv.config();
 const PORT = Number(process.env.PORT || 3000);
 const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 const WEBHOOK_PEPPER = process.env.WEBHOOK_SECRET_PEPPER || crypto.randomBytes(24).toString('hex');
+const ADMIN_PASSCODE_ENV = (process.env.ADMIN_PASSCODE || '').trim();
+const BOOTSTRAP_ADMIN_EMAIL = 'patihmaulanaibrahim@gmail.com';
 const REDIS_CONFIGURED = Boolean(process.env.REDIS_URL && process.env.REDIS_URL.trim().length > 0);
 
 // ---------- In-memory TTL LRU Cache (Redis-compatible abstraction) ----------
@@ -281,6 +283,77 @@ function recordTrafficPoint(latencyMs: number, isHit: boolean, isError: boolean)
 
 function hashSecret(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const bufA = crypto.createHash('sha256').update(a).digest();
+  const bufB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function hashPassword(password: string): { salt: string; hash: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHash, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+interface ServerAccount {
+  id: string;
+  email: string;
+  displayName: string;
+  role: 'admin' | 'analyst' | 'developer' | 'viewer';
+  plan: 'gratis' | 'pro' | 'enterprise';
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+const registeredAccounts = new Map<string, ServerAccount>();
+const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const adminBootstrapState: { claimed: boolean; claimedEmail: string | null; claimedAt: string | null } = {
+  claimed: false,
+  claimedEmail: null,
+  claimedAt: null,
+};
+
+function toSafeAccount(acc: ServerAccount) {
+  return {
+    uid: acc.id,
+    email: acc.email,
+    displayName: acc.displayName,
+    role: acc.role,
+    plan: acc.plan,
+    createdAt: acc.createdAt,
+    lastLoginAt: acc.lastLoginAt,
+    provider: 'password' as const,
+  };
+}
+
+function maskEmailHint(email: string | null): string | null {
+  if (!email) return null;
+  const [local, domain] = email.split('@');
+  if (!domain) return null;
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+}
+
+function checkAuthRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const bucket = authRateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    authRateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  bucket.count += 1;
+  return bucket.count <= 20;
 }
 
 // Seed one demo internal read-only key identifier metadata so the playground has a selectable option on first boot
@@ -660,6 +733,272 @@ app.get('/api/v1/auth/verify', (req, res) => {
     return;
   }
   res.json({ valid: true, claims: decoded });
+});
+
+// ---------- Account Auth: Login, Register & One-Time First-Run Admin Setup ----------
+const registerSchema = z
+  .object({
+    displayName: z.string().trim().min(2, 'Nama minimal 2 karakter.').max(120),
+    email: z.string().trim().toLowerCase().email('Format email tidak valid.').max(200),
+    password: z.string().min(8, 'Kata sandi minimal 8 karakter.').max(128),
+    confirmPassword: z.string().min(8).max(128),
+  })
+  .refine((d) => d.password === d.confirmPassword, {
+    message: 'Konfirmasi kata sandi tidak cocok.',
+    path: ['confirmPassword'],
+  });
+
+const loginSchema = z.object({
+  email: z.string().trim().toLowerCase().email('Format email tidak valid.').max(200),
+  password: z.string().min(1, 'Kata sandi wajib diisi.').max(128),
+});
+
+app.get('/api/v1/auth/status', (_req, res) => {
+  const envConfigured = ADMIN_PASSCODE_ENV.length > 0;
+  res.json({
+    adminBootstrapRequired: !envConfigured && !adminBootstrapState.claimed,
+    adminEnvConfigured: envConfigured,
+    adminClaimed: adminBootstrapState.claimed,
+    adminEmailHint: maskEmailHint(adminBootstrapState.claimedEmail),
+    registeredUserCount: registeredAccounts.size,
+  });
+});
+
+app.post('/api/v1/auth/bootstrap-admin', (req, res) => {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkAuthRateLimit(clientIp)) {
+    res.status(429).json({ error: 'Terlalu banyak percobaan. Silakan coba lagi sebentar.' });
+    return;
+  }
+
+  if (ADMIN_PASSCODE_ENV.length > 0) {
+    res.status(409).json({
+      error: 'Kata sandi admin sudah dikunci melalui konfigurasi server. Gunakan tab Masuk.',
+    });
+    return;
+  }
+  if (adminBootstrapState.claimed) {
+    res.status(409).json({
+      error: 'Akun admin pertama kali sudah pernah diklaim. Gunakan tab Masuk untuk melanjutkan.',
+    });
+    return;
+  }
+
+  const parsed = registerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || 'Data pendaftaran admin tidak valid.';
+    res.status(400).json({ error: firstIssue });
+    return;
+  }
+
+  const { displayName, email, password } = parsed.data;
+  const nowIso = new Date().toISOString();
+  const { salt, hash } = hashPassword(password);
+  const account: ServerAccount = {
+    id: `adm-${crypto.randomUUID()}`,
+    email,
+    displayName,
+    role: 'admin',
+    plan: 'enterprise',
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: nowIso,
+    lastLoginAt: nowIso,
+  };
+
+  adminBootstrapState.claimed = true;
+  adminBootstrapState.claimedEmail = email;
+  adminBootstrapState.claimedAt = nowIso;
+  registeredAccounts.set(email, account);
+
+  const token = signJwt(
+    {
+      sub: account.id,
+      email: account.email,
+      displayName: account.displayName,
+      role: account.role,
+      plan: account.plan,
+      scope: 'admin',
+      provider: 'admin-bootstrap',
+    },
+    3600 * 8
+  );
+
+  broadcastWs('notification:new', {
+    title: 'Admin Pertama Kali Aktif',
+    message: `Akun administrator utama (${maskEmailHint(email)}) berhasil disiapkan.`,
+  });
+
+  res.status(201).json({
+    user: { ...toSafeAccount(account), provider: 'admin-bootstrap' as const },
+    accessToken: token,
+    expiresInSeconds: 3600 * 8,
+  });
+});
+
+app.post('/api/v1/auth/register', (req, res) => {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkAuthRateLimit(clientIp)) {
+    res.status(429).json({ error: 'Terlalu banyak percobaan. Silakan coba lagi sebentar.' });
+    return;
+  }
+
+  const parsed = registerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || 'Data pendaftaran tidak valid.';
+    res.status(400).json({ error: firstIssue });
+    return;
+  }
+
+  const { displayName, email, password } = parsed.data;
+  if (registeredAccounts.has(email)) {
+    res.status(409).json({ error: 'Email tersebut sudah terdaftar. Silakan masuk melalui tab Masuk.' });
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const { salt, hash } = hashPassword(password);
+  const account: ServerAccount = {
+    id: `usr-${crypto.randomUUID()}`,
+    email,
+    displayName,
+    role: 'viewer',
+    plan: 'gratis',
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: nowIso,
+    lastLoginAt: nowIso,
+  };
+  registeredAccounts.set(email, account);
+
+  const token = signJwt(
+    {
+      sub: account.id,
+      email: account.email,
+      displayName: account.displayName,
+      role: account.role,
+      plan: account.plan,
+      scope: 'read',
+      provider: 'password',
+    },
+    3600 * 8
+  );
+
+  res.status(201).json({
+    user: toSafeAccount(account),
+    accessToken: token,
+    expiresInSeconds: 3600 * 8,
+  });
+});
+
+app.post('/api/v1/auth/login', (req, res) => {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  if (!checkAuthRateLimit(clientIp)) {
+    res.status(429).json({ error: 'Terlalu banyak percobaan masuk. Coba lagi dalam 1 menit.' });
+    return;
+  }
+
+  const parsed = loginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Input login tidak valid.' });
+    return;
+  }
+
+  const { email, password } = parsed.data;
+  const nowIso = new Date().toISOString();
+
+  // Configured server ADMIN_PASSCODE always takes precedence for primary admin emails
+  const isEnvAdminEmail = email === BOOTSTRAP_ADMIN_EMAIL || email === 'admin@nusaspasial.id';
+  if (ADMIN_PASSCODE_ENV.length > 0 && isEnvAdminEmail && timingSafeEqualStr(password, ADMIN_PASSCODE_ENV)) {
+    const adminUser = {
+      uid: 'adm-env-primary',
+      email,
+      displayName: 'Administrator NusaSpasial',
+      role: 'admin' as const,
+      plan: 'enterprise' as const,
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+      provider: 'admin-env' as const,
+    };
+    const token = signJwt(
+      {
+        sub: adminUser.uid,
+        email: adminUser.email,
+        displayName: adminUser.displayName,
+        role: adminUser.role,
+        plan: adminUser.plan,
+        scope: 'admin',
+        provider: 'admin-env',
+      },
+      3600 * 8
+    );
+    res.json({ user: adminUser, accessToken: token, expiresInSeconds: 3600 * 8 });
+    return;
+  }
+
+  const existingAccount = registeredAccounts.get(email);
+  if (!existingAccount || !verifyPassword(password, existingAccount.passwordSalt, existingAccount.passwordHash)) {
+    res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
+    return;
+  }
+
+  existingAccount.lastLoginAt = nowIso;
+  const token = signJwt(
+    {
+      sub: existingAccount.id,
+      email: existingAccount.email,
+      displayName: existingAccount.displayName,
+      role: existingAccount.role,
+      plan: existingAccount.plan,
+      scope: existingAccount.role === 'admin' ? 'admin' : 'read',
+      provider: 'password',
+    },
+    3600 * 8
+  );
+
+  res.json({
+    user: toSafeAccount(existingAccount),
+    accessToken: token,
+    expiresInSeconds: 3600 * 8,
+  });
+});
+
+app.get('/api/v1/auth/me', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sesi tidak ditemukan.' });
+    return;
+  }
+  const claims = verifyJwt(authHeader.slice(7).trim());
+  if (!claims) {
+    res.status(401).json({ error: 'Token sesi tidak valid atau kedaluwarsa.' });
+    return;
+  }
+  res.json({
+    user: {
+      uid: String(claims.sub || ''),
+      email: String(claims.email || ''),
+      displayName: String(claims.displayName || 'Pengguna NusaSpasial'),
+      role: String(claims.role || 'viewer'),
+      plan: String(claims.plan || 'gratis'),
+      provider: String(claims.provider || 'password'),
+    },
+  });
+});
+
+app.get('/api/v1/auth/accounts', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Autentikasi admin diperlukan.' });
+    return;
+  }
+  const claims = verifyJwt(authHeader.slice(7).trim());
+  if (!claims || claims.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya administrator yang dapat melihat daftar akun.' });
+    return;
+  }
+  const accounts = Array.from(registeredAccounts.values()).map(toSafeAccount);
+  res.json({ accounts });
 });
 
 // ---------- API Keys Management ----------
