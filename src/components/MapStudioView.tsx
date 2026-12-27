@@ -939,7 +939,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       map.addSource('pg-polygon-src', {
         type: 'vector',
         tiles: [`${origin}/api/v1/tiles/planet_osm_polygon/{z}/{x}/{y}`],
-        minzoom: 5,
+        minzoom: 4,
         maxzoom: 18,
       });
 
@@ -949,26 +949,34 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'fill',
           source: 'pg-polygon-src',
           'source-layer': 'planet_osm_polygon',
-          minzoom: 6,
-          filter: ['in', ['get', 'landuse'], ['literal', ['residential', 'industrial', 'commercial', 'retail', 'farmland']]],
+          minzoom: 5,
+          filter: [
+            'in',
+            ['get', 'landuse'],
+            ['literal', ['residential', 'industrial', 'commercial', 'retail', 'farmland', 'cemetery', 'quarry', 'military', 'construction']],
+          ],
           layout: { visibility: vis },
           paint: {
             'fill-color': [
               'match',
               ['get', 'landuse'],
               'residential',
-              '#f1f5f9',
-              'industrial',
               '#e2e8f0',
+              'industrial',
+              '#cbd5e1',
               'commercial',
-              '#fef3c7',
-              'retail',
               '#fde68a',
+              'retail',
+              '#fcd34d',
               'farmland',
               '#ecfccb',
-              '#f1f5f9',
+              'military',
+              '#fecaca',
+              'construction',
+              '#e5e7eb',
+              '#e2e8f0',
             ],
-            'fill-opacity': 0.55,
+            'fill-opacity': 0.52,
           },
         },
         beforeId
@@ -980,17 +988,18 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'fill',
           source: 'pg-polygon-src',
           'source-layer': 'planet_osm_polygon',
-          minzoom: 6,
+          minzoom: 5,
           filter: [
             'any',
-            ['in', ['get', 'natural'], ['literal', ['wood', 'forest', 'grassland', 'wetland']]],
+            ['in', ['get', 'natural'], ['literal', ['wood', 'forest', 'grassland', 'wetland', 'scrub', 'heath']]],
             ['in', ['get', 'landuse'], ['literal', ['forest', 'grass', 'meadow', 'orchard']]],
-            ['in', ['get', 'leisure'], ['literal', ['park', 'nature_reserve', 'garden']]],
+            ['in', ['get', 'leisure'], ['literal', ['park', 'nature_reserve', 'garden', 'recreation_ground', 'golf_course']]],
+            ['==', ['get', 'boundary'], 'national_park'],
           ],
           layout: { visibility: vis },
           paint: {
             'fill-color': '#bbf7d0',
-            'fill-opacity': 0.55,
+            'fill-opacity': 0.52,
           },
         },
         beforeId
@@ -1002,12 +1011,17 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'fill',
           source: 'pg-polygon-src',
           'source-layer': 'planet_osm_polygon',
-          minzoom: 6,
-          filter: ['any', ['==', ['get', 'natural'], 'water'], ['has', 'water']],
+          minzoom: 5,
+          filter: [
+            'any',
+            ['==', ['get', 'natural'], 'water'],
+            ['has', 'water'],
+            ['in', ['get', 'landuse'], ['literal', ['reservoir', 'basin']]],
+          ],
           layout: { visibility: vis },
           paint: {
-            'fill-color': '#bae6fd',
-            'fill-opacity': 0.85,
+            'fill-color': '#93c5fd',
+            'fill-opacity': 0.78,
           },
         },
         beforeId
@@ -1019,13 +1033,13 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'fill',
           source: 'pg-polygon-src',
           'source-layer': 'planet_osm_polygon',
-          minzoom: 13,
-          filter: ['has', 'building'],
+          minzoom: 12,
+          filter: ['all', ['has', 'building'], ['!=', ['get', 'building'], 'no']],
           layout: { visibility: vis },
           paint: {
             'fill-color': '#cbd5e1',
-            'fill-opacity': 0.65,
-            'fill-outline-color': '#94a3b8',
+            'fill-opacity': 0.75,
+            'fill-outline-color': '#64748b',
           },
         },
         beforeId
@@ -1036,7 +1050,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       map.addSource('pg-line-src', {
         type: 'vector',
         tiles: [`${origin}/api/v1/tiles/planet_osm_line/{z}/{x}/{y}`],
-        minzoom: 7,
+        minzoom: 5,
         maxzoom: 18,
       });
 
@@ -1046,12 +1060,12 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'line',
           source: 'pg-line-src',
           'source-layer': 'planet_osm_line',
-          minzoom: 7,
+          minzoom: 5,
           filter: ['has', 'waterway'],
           layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
           paint: {
             'line-color': '#38bdf8',
-            'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.7, 13, 1.8, 17, 3.2],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.55, 9, 1.1, 13, 1.8, 17, 3.2],
           },
         },
         beforeId
@@ -1063,7 +1077,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'line',
           source: 'pg-line-src',
           'source-layer': 'planet_osm_line',
-          minzoom: 11,
+          minzoom: 9,
           filter: ['has', 'highway'],
           layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
           paint: {
@@ -1072,17 +1086,33 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
               ['get', 'highway'],
               'motorway',
               '#d97706',
+              'motorway_link',
+              '#d97706',
               'trunk',
+              '#ea580c',
+              'trunk_link',
               '#ea580c',
               'primary',
               '#0284c7',
+              'primary_link',
+              '#0284c7',
               'secondary',
-              '#64748b',
+              '#475569',
+              'secondary_link',
+              '#475569',
               'tertiary',
+              '#64748b',
+              'tertiary_link',
+              '#64748b',
+              'residential',
+              '#94a3b8',
+              'unclassified',
+              '#94a3b8',
+              'living_street',
               '#94a3b8',
               '#cbd5e1',
             ],
-            'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 14, 1.4, 17, 2.8],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.55, 12, 1.1, 15, 2.1, 17, 3.2],
           },
         },
         beforeId
@@ -1116,6 +1146,25 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
 
       map.addLayer(
         {
+          id: 'pg-boundary-line',
+          type: 'line',
+          source: 'pg-roads-src',
+          'source-layer': 'planet_osm_roads',
+          minzoom: 4,
+          filter: ['==', ['get', 'boundary'], 'administrative'],
+          layout: { visibility: vis },
+          paint: {
+            'line-color': '#64748b',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.6, 8, 1.0, 12, 1.4],
+            'line-dasharray': [3, 2],
+            'line-opacity': 0.55,
+          },
+        },
+        beforeId
+      );
+
+      map.addLayer(
+        {
           id: 'pg-roads-line',
           type: 'line',
           source: 'pg-roads-src',
@@ -1137,11 +1186,17 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
               '#ea580c',
               'primary',
               '#0284c7',
+              'primary_link',
+              '#0284c7',
               'secondary',
+              '#475569',
+              'secondary_link',
+              '#475569',
+              'tertiary',
               '#64748b',
               '#94a3b8',
             ],
-            'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.6, 5, 0.9, 9, 1.5, 14, 2.6, 17, 4.2],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.65, 5, 1.05, 8, 1.5, 12, 2.4, 16, 4.0],
           },
         },
         beforeId
@@ -1153,12 +1208,12 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'line',
           source: 'pg-roads-src',
           'source-layer': 'planet_osm_roads',
-          minzoom: 5,
+          minzoom: 4,
           filter: ['==', ['get', 'railway'], 'rail'],
           layout: { visibility: vis },
           paint: {
             'line-color': '#334155',
-            'line-width': 1.2,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.7, 9, 1.2, 14, 1.8],
             'line-dasharray': [3, 2],
           },
         },
@@ -1201,13 +1256,13 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
               'logistik',
               POI_CATEGORY_COLORS.logistik,
               'wilayah',
-              '#0f172a',
+              '#334155',
               '#0f766e',
             ],
-            'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.2, 8, 3.2, 12, 4.2, 16, 5.8],
-            'circle-stroke-width': 1,
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 1.9, 7, 2.7, 11, 3.7, 16, 5.4],
+            'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 4, 0.65, 10, 1.0, 15, 1.3],
             'circle-stroke-color': '#ffffff',
-            'circle-opacity': 0.9,
+            'circle-opacity': 0.88,
           },
         },
         beforeId
@@ -1234,6 +1289,37 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       });
     }
 
+    const bindFeaturePopup = (layerId: string, fallbackTitle: string, detailKey: string, detailLabel: string) => {
+      if (!map.getLayer(layerId)) return;
+      map.on('click', layerId, (e: maplibregl.MapLayerMouseEvent) => {
+        if (bufferModeRef.current) return;
+        if (map.getLayer('pg-points-circle') && map.queryRenderedFeatures(e.point, { layers: ['pg-points-circle'] }).length > 0) {
+          return;
+        }
+        const f = e.features?.[0];
+        if (!f) return;
+        const props = f.properties || {};
+        const wrap = document.createElement('div');
+        wrap.className = 'min-w-[170px]';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'text-xs font-semibold text-slate-900';
+        titleEl.textContent = String(props.name || fallbackTitle);
+        const metaEl = document.createElement('div');
+        metaEl.className = 'mt-1 text-[11px] text-slate-600';
+        metaEl.textContent = `${detailLabel}: ${String(props[detailKey] || '-')}`;
+        const idEl = document.createElement('div');
+        idEl.className = 'mt-1 font-mono text-[10px] text-slate-500';
+        idEl.textContent = `OSM ID: ${props.osm_id || '-'}`;
+        wrap.append(titleEl, metaEl, idEl);
+        new maplibregl.Popup({ offset: 8 }).setLngLat(e.lngLat).setDOMContent(wrap).addTo(map);
+      });
+    };
+
+    bindFeaturePopup('pg-roads-line', 'Jalan OSM', 'highway', 'Kelas');
+    bindFeaturePopup('pg-streets-line', 'Jalan Lokal OSM', 'highway', 'Kelas');
+    bindFeaturePopup('pg-waterway-line', 'Sungai OSM', 'waterway', 'Tipe');
+    bindFeaturePopup('pg-buildings-fill', 'Bangunan OSM', 'building', 'Jenis');
+
     postgisMountedRef.current = true;
     onNotify(
       'PostGIS Terhubung',
@@ -1255,6 +1341,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       'pg-waterway-line',
       'pg-streets-line',
       'pg-osm-coastline',
+      'pg-boundary-line',
       'pg-roads-line',
       'pg-railway-line',
       'pg-points-circle',
@@ -1605,7 +1692,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-slate-600">
                 <div className="flex items-center gap-1.5">
                   <span className="inline-block h-1 w-3 rounded bg-amber-600" />
-                  <span>Jalan Tol</span>
+                  <span>Jalan Tol / Trunk</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="inline-block h-1 w-3 rounded bg-sky-600" />
@@ -1624,15 +1711,23 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
                   <span>Area Hijau</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-slate-300" />
-                  <span>Bangunan</span>
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-slate-200" />
+                  <span>Lahan/Pemukiman</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-slate-300 border border-slate-500" />
+                  <span>Bangunan (z12+)</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-0.5 w-3 border-t border-dashed border-slate-500" />
+                  <span>Batas Wilayah</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="inline-block h-2.5 w-2.5 rounded-full bg-teal-700" />
                   <span>Titik POI</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-slate-900" />
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-slate-700" />
                   <span>Kota/Wilayah</span>
                 </div>
               </div>
@@ -1741,6 +1836,16 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
                       <div>polygon: {(postgisStatus.tables.planet_osm_polygon?.estimatedRows || 0).toLocaleString('id-ID')}</div>
                       <div>roads: {(postgisStatus.tables.planet_osm_roads?.estimatedRows || 0).toLocaleString('id-ID')}</div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => mapRef.current?.flyTo({ center: [106.8272, -6.2088], zoom: 13.2 })}
+                      className="w-full rounded-md border border-teal-700/30 bg-teal-50/70 px-2.5 py-1.5 text-[11px] font-medium text-teal-900 transition-colors hover:bg-teal-100/70"
+                    >
+                      Lihat Jalan & Bangunan (Jakarta z13)
+                    </button>
+                    <p className="text-[10px] text-slate-500">
+                      Jalan arteri tampil mulai z3, sungai/lahan z5, jalan lokal z9, dan tapak bangunan mulai z12.
+                    </p>
                     <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
                       <span>Tampilkan Vector Tile OSM</span>
                       <input

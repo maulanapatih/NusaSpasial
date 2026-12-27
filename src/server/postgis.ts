@@ -34,6 +34,7 @@ interface TableSchemaInfo {
   hasRailway: boolean;
   hasWaterway: boolean;
   hasAdminLevel: boolean;
+  hasWayArea: boolean;
   estimatedRows: number;
 }
 
@@ -109,6 +110,7 @@ function emptyTableInfo(): TableSchemaInfo {
     hasRailway: false,
     hasWaterway: false,
     hasAdminLevel: false,
+    hasWayArea: false,
     estimatedRows: 0,
   };
 }
@@ -263,6 +265,7 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
         hasRailway: cols.has('railway'),
         hasWaterway: cols.has('waterway'),
         hasAdminLevel: cols.has('admin_level'),
+        hasWayArea: cols.has('way_area'),
         estimatedRows,
       };
 
@@ -317,8 +320,10 @@ export async function fetchVectorTile(
 ): Promise<{ buffer: Buffer | null; contentEncoding?: string; via: 'martin' | 'postgis' | 'none' }> {
   const status = await getPostgisStatus();
 
-  // 1) Try Martin MVT tile server first if reachable and advertising this table
-  if (MARTIN_URL && status.martinConnected && status.martinSources.includes(source)) {
+  // 1) Try Martin MVT tile server only at high zoom (>= 14) where tiles are small;
+  //    at lower zooms use zoom-aware, simplified, prioritized PostGIS ST_AsMVT so
+  //    roads, rivers, landuse, and buildings aren't dropped or overwhelmed by raw data.
+  if (z >= 14 && MARTIN_URL && status.martinConnected && status.martinSources.includes(source)) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
@@ -343,7 +348,7 @@ export async function fetchVectorTile(
     }
   }
 
-  // 2) Fallback: Direct PostGIS ST_AsMVT right from planet_osm_*
+  // 2) Direct zoom-aware PostGIS ST_AsMVT from planet_osm_*
   if (!pool || !status.connected) {
     return { buffer: null, via: 'none' };
   }
@@ -356,9 +361,13 @@ export async function fetchVectorTile(
   const g = info.geomCol; // allowlisted 'geom' | 'way'
   const geom3857 = info.srid === 3857 ? g : `ST_Transform(${g}, 3857)`;
   const bboxExpr = info.srid === 3857 ? 'bbox' : `ST_Transform(bbox, ${info.srid})`;
+  // Gentle EPSG:3857 simplification (~half screen pixel at 512px tile size) below z14
+  const simplifyTol = z < 14 ? Number((40075016.6855785 / Math.pow(2, z) / 1024).toFixed(2)) : 0;
+  const lineGeomExpr = simplifyTol > 0 ? `ST_Simplify(${geom3857}, ${simplifyTol}, true)` : geom3857;
+  const polyGeomExpr = simplifyTol > 0 ? `ST_Simplify(${geom3857}, ${simplifyTol})` : geom3857;
 
   let sql = '';
-  let params: number[] = [z, x, y];
+  const params: number[] = [z, x, y];
 
   if (source === 'planet_osm_polygon') {
     const natExpr = info.hasNatural ? '"natural"' : 'NULL::text AS "natural"';
@@ -368,75 +377,165 @@ export async function fetchVectorTile(
     const leiExpr = info.hasLeisure ? 'leisure' : 'NULL::text AS leisure';
     const bndExpr = info.hasBoundary ? 'boundary' : 'NULL::text AS boundary';
 
-    const zoomFilter =
-      z < 10
-        ? info.hasNatural || info.hasLanduse || info.hasWater || info.hasBoundary
-          ? `AND (${[
-              info.hasNatural ? `"natural" IN ('water', 'wood', 'forest', 'wetland')` : null,
-              info.hasLanduse ? `landuse IN ('forest', 'residential', 'industrial', 'commercial', 'farmland', 'reservoir')` : null,
-              info.hasWater ? 'water IS NOT NULL' : null,
-              info.hasBoundary ? `boundary IN ('national_park', 'administrative')` : null,
-            ]
-              .filter(Boolean)
-              .join(' OR ')})`
-          : ''
-        : z < 13 && info.hasBuilding
-          ? 'AND building IS NULL'
-          : '';
+    const envParts: string[] = [];
+    if (info.hasNatural) envParts.push(`"natural" IN ('water', 'wood', 'forest', 'wetland', 'grassland', 'scrub', 'heath')`);
+    if (info.hasLanduse) envParts.push(`landuse IN ('forest', 'residential', 'industrial', 'commercial', 'retail', 'farmland', 'reservoir', 'basin', 'grass', 'meadow', 'orchard', 'cemetery', 'quarry', 'military', 'construction')`);
+    if (info.hasWater) envParts.push(`water IS NOT NULL`);
+    if (info.hasLeisure) envParts.push(`leisure IN ('park', 'nature_reserve', 'garden', 'recreation_ground', 'golf_course')`);
+    if (info.hasBoundary) envParts.push(`boundary = 'national_park'`);
+    const envCond = envParts.length > 0 ? `(${envParts.join(' OR ')})` : 'TRUE';
+    const noBldCond = info.hasBuilding ? `AND building IS NULL` : '';
+    const orderByArea = info.hasWayArea ? 'ORDER BY way_area DESC NULLS LAST' : '';
 
-    sql = `
-      WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
-      mvtgeom AS (
-        SELECT
-          osm_id,
-          name,
-          ${natExpr},
-          ${landExpr},
-          ${bldExpr},
-          ${watExpr},
-          ${leiExpr},
-          ${bndExpr},
-          ST_AsMVTGeom(${geom3857}, bounds.bbox, 4096, 128, true) AS geom
-        FROM public.planet_osm_polygon, bounds
-        WHERE ${g} && ${bboxExpr}
-          ${zoomFilter}
-        LIMIT 2500
-      )
-      SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_polygon', 4096, 'geom') AS tile
-      FROM mvtgeom
-      WHERE geom IS NOT NULL
-    `;
+    if (z >= 12 && info.hasBuilding) {
+      const bldAreaFilter = z === 12 && info.hasWayArea ? 'AND way_area >= 600' : '';
+      const envAreaFilter = z === 12 && info.hasWayArea ? 'AND way_area >= 3000' : '';
+      const bldLimit = z === 12 ? 3500 : 8000;
+      sql = `
+        WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
+        env_raw AS (
+          SELECT osm_id, name, ${natExpr}, ${landExpr}, ${bldExpr}, ${watExpr}, ${leiExpr}, ${bndExpr}, ${g}
+          FROM public.planet_osm_polygon, bounds
+          WHERE ${g} && ${bboxExpr}
+            AND ${envCond}
+            ${noBldCond}
+            ${envAreaFilter}
+          ${orderByArea}
+          LIMIT 3000
+        ),
+        bld_raw AS (
+          SELECT osm_id, name, ${natExpr}, ${landExpr}, ${bldExpr}, ${watExpr}, ${leiExpr}, ${bndExpr}, ${g}
+          FROM public.planet_osm_polygon, bounds
+          WHERE ${g} && ${bboxExpr}
+            AND building IS NOT NULL
+            AND building <> 'no'
+            ${bldAreaFilter}
+          ${orderByArea}
+          LIMIT ${bldLimit}
+        ),
+        mvtgeom AS (
+          SELECT osm_id, name, "natural", landuse, building, water, leisure, boundary,
+            ST_AsMVTGeom(${polyGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+          FROM env_raw, bounds
+          UNION ALL
+          SELECT osm_id, name, "natural", landuse, building, water, leisure, boundary,
+            ST_AsMVTGeom(${polyGeomExpr}, bounds.bbox, 4096, 64, true) AS geom
+          FROM bld_raw, bounds
+        )
+        SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_polygon', 4096, 'geom') AS tile
+        FROM mvtgeom
+        WHERE geom IS NOT NULL
+      `;
+    } else {
+      const areaMin =
+        !info.hasWayArea
+          ? ''
+          : z < 6
+            ? 'AND way_area >= 15000000'
+            : z < 8
+              ? 'AND way_area >= 1500000'
+              : z < 10
+                ? 'AND way_area >= 200000'
+                : 'AND way_area >= 15000';
+      const limit = z < 6 ? 2500 : z < 9 ? 4000 : 5000;
+      sql = `
+        WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
+        env_raw AS (
+          SELECT osm_id, name, ${natExpr}, ${landExpr}, ${bldExpr}, ${watExpr}, ${leiExpr}, ${bndExpr}, ${g}
+          FROM public.planet_osm_polygon, bounds
+          WHERE ${g} && ${bboxExpr}
+            AND ${envCond}
+            ${noBldCond}
+            ${areaMin}
+          ${orderByArea}
+          LIMIT ${limit}
+        ),
+        mvtgeom AS (
+          SELECT osm_id, name, "natural", landuse, building, water, leisure, boundary,
+            ST_AsMVTGeom(${polyGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+          FROM env_raw, bounds
+        )
+        SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_polygon', 4096, 'geom') AS tile
+        FROM mvtgeom
+        WHERE geom IS NOT NULL
+      `;
+    }
   } else if (source === 'planet_osm_roads') {
     const refExpr = info.hasRef ? 'ref' : 'NULL::text AS ref';
     const hwExpr = info.hasHighway ? 'highway' : 'NULL::text AS highway';
     const rwExpr = info.hasRailway ? 'railway' : 'NULL::text AS railway';
     const bndExpr = info.hasBoundary ? 'boundary' : 'NULL::text AS boundary';
-    const admExpr = info.hasAdminLevel ? 'admin_level' : 'NULL::int AS admin_level';
+    const admExpr = info.hasAdminLevel ? 'admin_level::text AS admin_level' : 'NULL::text AS admin_level';
 
-    const zoomFilter =
-      z < 7 && info.hasHighway
-        ? `AND (highway IN ('motorway', 'trunk', 'primary')${info.hasBoundary ? " OR boundary = 'administrative'" : ''})`
-        : z < 9 && info.hasHighway
-          ? `AND (highway IN ('motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'secondary')${info.hasRailway ? " OR railway = 'rail'" : ''})`
-          : '';
+    const hwClasses =
+      z < 6
+        ? `('motorway', 'trunk', 'primary')`
+        : z < 9
+          ? `('motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary')`
+          : `('motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary')`;
+    const orderHw = info.hasZOrder
+      ? 'ORDER BY z_order DESC NULLS LAST'
+      : `ORDER BY CASE highway WHEN 'motorway' THEN 9 WHEN 'trunk' THEN 8 WHEN 'primary' THEN 7 WHEN 'secondary' THEN 6 WHEN 'tertiary' THEN 5 ELSE 1 END DESC`;
+
+    const ctes: string[] = [];
+    const unions: string[] = [];
+
+    if (info.hasHighway) {
+      ctes.push(`hw_raw AS (
+        SELECT osm_id, name, ${refExpr}, ${hwExpr}, ${rwExpr}, ${bndExpr}, ${admExpr}, ${g}
+        FROM public.planet_osm_roads, bounds
+        WHERE ${g} && ${bboxExpr}
+          AND highway IN ${hwClasses}
+        ${orderHw}
+        LIMIT 12000
+      )`);
+      unions.push(`SELECT osm_id, name, ref, highway, railway, boundary, admin_level,
+        ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+        FROM hw_raw, bounds`);
+    }
+
+    if (info.hasRailway && z >= 4) {
+      ctes.push(`rw_raw AS (
+        SELECT osm_id, name, ${refExpr}, ${hwExpr}, ${rwExpr}, ${bndExpr}, ${admExpr}, ${g}
+        FROM public.planet_osm_roads, bounds
+        WHERE ${g} && ${bboxExpr}
+          AND railway = 'rail'
+        LIMIT 3000
+      )`);
+      unions.push(`SELECT osm_id, name, ref, highway, railway, boundary, admin_level,
+        ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+        FROM rw_raw, bounds`);
+    }
+
+    if (info.hasBoundary && z >= 4) {
+      const admFilter =
+        info.hasAdminLevel && z < 8
+          ? `AND admin_level::text IN ('2', '3', '4')`
+          : info.hasAdminLevel && z < 11
+            ? `AND admin_level::text IN ('2', '3', '4', '5', '6')`
+            : '';
+      ctes.push(`bnd_raw AS (
+        SELECT osm_id, name, ${refExpr}, ${hwExpr}, ${rwExpr}, ${bndExpr}, ${admExpr}, ${g}
+        FROM public.planet_osm_roads, bounds
+        WHERE ${g} && ${bboxExpr}
+          AND boundary = 'administrative'
+          AND highway IS NULL
+          ${admFilter}
+        LIMIT 2500
+      )`);
+      unions.push(`SELECT osm_id, name, ref, highway, railway, boundary, admin_level,
+        ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+        FROM bnd_raw, bounds`);
+    }
+
+    if (unions.length === 0) {
+      return { buffer: null, via: 'postgis' };
+    }
 
     sql = `
       WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
-      mvtgeom AS (
-        SELECT
-          osm_id,
-          name,
-          ${refExpr},
-          ${hwExpr},
-          ${rwExpr},
-          ${bndExpr},
-          ${admExpr},
-          ST_AsMVTGeom(${geom3857}, bounds.bbox, 4096, 128, true) AS geom
-        FROM public.planet_osm_roads, bounds
-        WHERE ${g} && ${bboxExpr}
-          ${zoomFilter}
-        LIMIT 6000
-      )
+      ${ctes.join(',\n')},
+      mvtgeom AS (${unions.join(' UNION ALL ')})
       SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_roads', 4096, 'geom') AS tile
       FROM mvtgeom
       WHERE geom IS NOT NULL
@@ -446,35 +545,66 @@ export async function fetchVectorTile(
     const rwExpr = info.hasRailway ? 'railway' : 'NULL::text AS railway';
     const wwExpr = info.hasWaterway ? 'waterway' : 'NULL::text AS waterway';
     const natExpr = info.hasNatural ? '"natural"' : 'NULL::text AS "natural"';
+    const orderHw = info.hasZOrder ? 'ORDER BY z_order DESC NULLS LAST' : '';
 
-    const zoomFilter =
-      z < 12
-        ? `AND (${[
-            info.hasNatural ? `"natural" = 'coastline'` : null,
-            info.hasWaterway ? `waterway IN ('river', 'canal')` : null,
-            info.hasRailway ? `railway = 'rail'` : null,
-            info.hasHighway ? `highway IN ('motorway', 'trunk', 'primary', 'secondary', 'tertiary')` : null,
-          ]
-            .filter(Boolean)
-            .join(' OR ') || 'TRUE'})`
-        : '';
+    const ctes: string[] = [];
+    const unions: string[] = [];
+
+    if (info.hasWaterway) {
+      const wwFilter = z < 10 ? `waterway = 'river'` : z < 13 ? `waterway IN ('river', 'canal')` : `waterway IS NOT NULL`;
+      ctes.push(`ww_raw AS (
+        SELECT osm_id, name, ${hwExpr}, ${rwExpr}, ${wwExpr}, ${natExpr}, ${g}
+        FROM public.planet_osm_line, bounds
+        WHERE ${g} && ${bboxExpr}
+          AND ${wwFilter}
+        LIMIT 3000
+      )`);
+      unions.push(`SELECT osm_id, name, highway, railway, waterway, "natural",
+        ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+        FROM ww_raw, bounds`);
+    }
+
+    if (info.hasHighway && z >= 9) {
+      const hwFilter =
+        z < 11
+          ? `highway IN ('motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary')`
+          : z < 14
+            ? `highway IN ('motorway', 'motorway_link', 'trunk', 'trunk_link', 'primary', 'primary_link', 'secondary', 'secondary_link', 'tertiary', 'tertiary_link', 'unclassified', 'residential', 'living_street')`
+            : `highway IS NOT NULL`;
+      ctes.push(`hw_raw AS (
+        SELECT osm_id, name, ${hwExpr}, ${rwExpr}, ${wwExpr}, ${natExpr}, ${g}
+        FROM public.planet_osm_line, bounds
+        WHERE ${g} && ${bboxExpr}
+          AND ${hwFilter}
+        ${orderHw}
+        LIMIT 8000
+      )`);
+      unions.push(`SELECT osm_id, name, highway, railway, waterway, "natural",
+        ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+        FROM hw_raw, bounds`);
+    }
+
+    if (info.hasNatural && z >= 8) {
+      ctes.push(`coast_raw AS (
+        SELECT osm_id, name, ${hwExpr}, ${rwExpr}, ${wwExpr}, ${natExpr}, ${g}
+        FROM public.planet_osm_line, bounds
+        WHERE ${g} && ${bboxExpr}
+          AND "natural" = 'coastline'
+        LIMIT 3000
+      )`);
+      unions.push(`SELECT osm_id, name, highway, railway, waterway, "natural",
+        ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
+        FROM coast_raw, bounds`);
+    }
+
+    if (unions.length === 0) {
+      return { buffer: null, via: 'postgis' };
+    }
 
     sql = `
       WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
-      mvtgeom AS (
-        SELECT
-          osm_id,
-          name,
-          ${hwExpr},
-          ${rwExpr},
-          ${wwExpr},
-          ${natExpr},
-          ST_AsMVTGeom(${geom3857}, bounds.bbox, 4096, 128, true) AS geom
-        FROM public.planet_osm_line, bounds
-        WHERE ${g} && ${bboxExpr}
-          ${zoomFilter}
-        LIMIT 3500
-      )
+      ${ctes.join(',\n')},
+      mvtgeom AS (${unions.join(' UNION ALL ')})
       SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_line', 4096, 'geom') AS tile
       FROM mvtgeom
       WHERE geom IS NOT NULL
@@ -486,11 +616,18 @@ export async function fetchVectorTile(
     const placeExpr = info.hasPlace ? 'place' : 'NULL::text AS place';
 
     const zoomFilter =
-      z < 9 && info.hasPlace
-        ? `AND place IN ('city', 'town', 'province', 'state', 'island')`
-        : z < 11 && info.hasCategory
-          ? `AND category IN ('wilayah', 'transportasi', 'kesehatan', 'pemerintahan', 'pendidikan')`
-          : '';
+      z < 6 && info.hasPlace
+        ? `AND place IN ('province', 'state', 'city')`
+        : z < 9 && info.hasPlace
+          ? `AND place IN ('province', 'state', 'city', 'town')`
+          : z < 12 && info.hasCategory
+            ? `AND category IN ('wilayah', 'transportasi', 'kesehatan', 'pemerintahan', 'pendidikan')`
+            : '';
+
+    const orderPlace = info.hasPlace
+      ? `ORDER BY CASE place WHEN 'province' THEN 1 WHEN 'state' THEN 2 WHEN 'city' THEN 3 WHEN 'town' THEN 4 ELSE 5 END ASC, length(name) ASC`
+      : 'ORDER BY length(name) ASC';
+    const limit = z < 6 ? 120 : z < 9 ? 400 : z < 12 ? 1000 : 2500;
 
     sql = `
       WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
@@ -506,7 +643,8 @@ export async function fetchVectorTile(
         WHERE ${g} && ${bboxExpr}
           AND name IS NOT NULL
           ${zoomFilter}
-        LIMIT 2000
+        ${orderPlace}
+        LIMIT ${limit}
       )
       SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_point', 4096, 'geom') AS tile
       FROM mvtgeom
