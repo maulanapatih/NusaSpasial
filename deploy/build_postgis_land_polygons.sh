@@ -86,16 +86,22 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 URL="https://osmdata.openstreetmap.de/download/land-polygons-split-3857.zip"
-ZIP_FILE="${TMP_DIR}/land-polygons-split-3857.zip"
+CACHE_DIR="${ROOT_DIR}/osm-data"
+mkdir -p "${CACHE_DIR}"
+ZIP_FILE="${CACHE_DIR}/land-polygons-split-3857.zip"
 
-echo "[1/4] Mengunduh OSMData land-polygons-split-3857..."
-if command -v curl >/dev/null 2>&1; then
-  curl -fL "${URL}" -o "${ZIP_FILE}"
-elif command -v wget >/dev/null 2>&1; then
-  wget -O "${ZIP_FILE}" "${URL}"
+if [[ -s "${ZIP_FILE}" ]]; then
+  echo "[1/4] Menggunakan cache ${ZIP_FILE} (skip unduh ulang)..."
 else
-  echo "ERROR: curl atau wget diperlukan. Atau jalankan: $0 --from-osm" >&2
-  exit 1
+  echo "[1/4] Mengunduh OSMData land-polygons-split-3857..."
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL "${URL}" -o "${ZIP_FILE}.part" && mv "${ZIP_FILE}.part" "${ZIP_FILE}"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -O "${ZIP_FILE}.part" "${URL}" && mv "${ZIP_FILE}.part" "${ZIP_FILE}"
+  else
+    echo "ERROR: curl atau wget diperlukan. Atau jalankan: $0 --from-osm" >&2
+    exit 1
+  fi
 fi
 
 echo "[2/4] Mengekstrak shapefile..."
@@ -103,13 +109,15 @@ unzip -q "${ZIP_FILE}" -d "${TMP_DIR}"
 SHP_FILE="${TMP_DIR}/land-polygons-split-3857/land_polygons.shp"
 
 echo "[3/4] Mengimpor ke public.land_polygons_raw (EPSG:3857)..."
+run_psql -v ON_ERROR_STOP=1 -c "DROP TABLE IF EXISTS public.land_polygons_raw;" >/dev/null
+
 if command -v shp2pgsql >/dev/null 2>&1; then
-  shp2pgsql -I -s 3857 -d "${SHP_FILE}" public.land_polygons_raw \
+  shp2pgsql -c -I -s 3857 "${SHP_FILE}" public.land_polygons_raw \
     | run_psql -q -v ON_ERROR_STOP=1
 elif command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q '^nusaspasial-postgis$'; then
   docker cp "${TMP_DIR}/land-polygons-split-3857" nusaspasial-postgis:/tmp/land_poly_import
   docker exec -e PGPASSWORD="${PGPASSWORD}" nusaspasial-postgis sh -c \
-    "shp2pgsql -I -s 3857 -d /tmp/land_poly_import/land_polygons.shp public.land_polygons_raw | psql -U '${PGUSER}' -d '${PGDATABASE}' -q -v ON_ERROR_STOP=1 && rm -rf /tmp/land_poly_import"
+    "shp2pgsql -c -I -s 3857 /tmp/land_poly_import/land_polygons.shp public.land_polygons_raw | psql -U '${PGUSER}' -d '${PGDATABASE}' -q -v ON_ERROR_STOP=1 && rm -rf /tmp/land_poly_import"
 else
   echo "ERROR: shp2pgsql tidak ditemukan (install paket postgis) dan container nusaspasial-postgis tidak berjalan." >&2
   exit 1
