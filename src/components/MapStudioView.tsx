@@ -239,7 +239,15 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
   const [postgisStatus, setPostgisStatus] = useState<PostgisStatusView | null>(null);
   const [postgisLoading, setPostgisLoading] = useState(false);
   const [showPostgisLayers, setShowPostgisLayers] = useState(true);
+  const [showDemoLayers, setShowDemoLayers] = useState(true);
+  const showDemoLayersRef = useRef(true);
   const postgisMountedRef = useRef(false);
+
+  const postgisActive = Boolean(postgisStatus?.connected && postgisStatus?.hasOsmTables);
+
+  useEffect(() => {
+    showDemoLayersRef.current = showDemoLayers;
+  }, [showDemoLayers]);
 
   const checkPostgisStatus = async (forceRefresh = false) => {
     setPostgisLoading(true);
@@ -248,6 +256,11 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       if (!resp.ok) return;
       const data = (await resp.json()) as PostgisStatusView;
       setPostgisStatus(data);
+      // Automatically hide demo Java layers once live PostGIS tables are detected
+      if (data.connected && data.hasOsmTables && !postgisMountedRef.current) {
+        setShowDemoLayers(false);
+        showDemoLayersRef.current = false;
+      }
     } catch {
       // ignore unreachable status probe
     } finally {
@@ -707,24 +720,26 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
         }
       }
 
-      // Numeric count badges for active clusters rendered offline via HTML markers
-      const clusterFeatures = map.queryRenderedFeatures({ layers: ['pois-clusters'] });
-      const seen = new Set<string>();
-      for (const cf of clusterFeatures) {
-        const cid = String(cf.properties?.cluster_id ?? '');
-        if (!cid || seen.has(cid)) continue;
-        seen.add(cid);
-        const count = Number(cf.properties?.point_count ?? 0);
-        const geom = cf.geometry as GeoJSON.Point;
-        if (!geom || !Array.isArray(geom.coordinates)) continue;
-        const el = document.createElement('div');
-        el.className =
-          'pointer-events-none select-none font-mono text-[11px] font-semibold text-white tabular-nums';
-        el.textContent = String(count);
-        const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
-          .setLngLat([geom.coordinates[0], geom.coordinates[1]])
-          .addTo(map);
-        labelMarkersRef.current.push(marker);
+      // Numeric count badges for active demo clusters rendered offline via HTML markers
+      if (showDemoLayersRef.current && map.getLayer('pois-clusters') && map.getLayoutProperty('pois-clusters', 'visibility') !== 'none') {
+        const clusterFeatures = map.queryRenderedFeatures({ layers: ['pois-clusters'] });
+        const seen = new Set<string>();
+        for (const cf of clusterFeatures) {
+          const cid = String(cf.properties?.cluster_id ?? '');
+          if (!cid || seen.has(cid)) continue;
+          seen.add(cid);
+          const count = Number(cf.properties?.point_count ?? 0);
+          const geom = cf.geometry as GeoJSON.Point;
+          if (!geom || !Array.isArray(geom.coordinates)) continue;
+          const el = document.createElement('div');
+          el.className =
+            'pointer-events-none select-none font-mono text-[11px] font-semibold text-white tabular-nums';
+          el.textContent = String(count);
+          const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+            .setLngLat([geom.coordinates[0], geom.coordinates[1]])
+            .addTo(map);
+          labelMarkersRef.current.push(marker);
+        }
       }
     };
 
@@ -1095,7 +1110,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       map.addSource('pg-roads-src', {
         type: 'vector',
         tiles: [`${origin}/api/v1/tiles/planet_osm_roads/{z}/{x}/{y}`],
-        minzoom: 5,
+        minzoom: 3,
         maxzoom: 18,
       });
 
@@ -1105,7 +1120,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'line',
           source: 'pg-roads-src',
           'source-layer': 'planet_osm_roads',
-          minzoom: 5,
+          minzoom: 3,
           filter: ['has', 'highway'],
           layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' },
           paint: {
@@ -1126,7 +1141,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
               '#64748b',
               '#94a3b8',
             ],
-            'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.7, 9, 1.4, 14, 2.6, 17, 4.2],
+            'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.6, 5, 0.9, 9, 1.5, 14, 2.6, 17, 4.2],
           },
         },
         beforeId
@@ -1138,7 +1153,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'line',
           source: 'pg-roads-src',
           'source-layer': 'planet_osm_roads',
-          minzoom: 7,
+          minzoom: 5,
           filter: ['==', ['get', 'railway'], 'rail'],
           layout: { visibility: vis },
           paint: {
@@ -1155,7 +1170,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       map.addSource('pg-point-src', {
         type: 'vector',
         tiles: [`${origin}/api/v1/tiles/planet_osm_point/{z}/{x}/{y}`],
-        minzoom: 8,
+        minzoom: 3,
         maxzoom: 18,
       });
 
@@ -1165,7 +1180,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           type: 'circle',
           source: 'pg-point-src',
           'source-layer': 'planet_osm_point',
-          minzoom: 11,
+          minzoom: 3,
           layout: { visibility: vis },
           paint: {
             'circle-color': [
@@ -1185,9 +1200,11 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
               POI_CATEGORY_COLORS.energi,
               'logistik',
               POI_CATEGORY_COLORS.logistik,
+              'wilayah',
+              '#0f172a',
               '#0f766e',
             ],
-            'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 2.5, 15, 4.5, 18, 6],
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 4, 2.2, 8, 3.2, 12, 4.2, 16, 5.8],
             'circle-stroke-width': 1,
             'circle-stroke-color': '#ffffff',
             'circle-opacity': 0.9,
@@ -1267,6 +1284,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
 
     for (const l of layers) {
       const vis = l.visible ? 'visible' : 'none';
+      const demoVis = l.visible && showDemoLayers ? 'visible' : 'none';
       if (l.id === 'coastline') {
         map.setLayoutProperty('indonesia-land', 'visibility', vis);
         map.setLayoutProperty('indonesia-coast-halo', 'visibility', vis);
@@ -1287,19 +1305,19 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           l.lineWidth * 2.3,
         ]);
       } else if (l.id === 'provinces') {
-        map.setLayoutProperty('provinces-fill', 'visibility', vis);
-        map.setLayoutProperty('provinces-outline', 'visibility', vis);
+        map.setLayoutProperty('provinces-fill', 'visibility', demoVis);
+        map.setLayoutProperty('provinces-outline', 'visibility', demoVis);
         map.setPaintProperty('provinces-fill', 'fill-color', l.color);
         map.setPaintProperty('provinces-fill', 'fill-opacity', l.opacity);
         map.setPaintProperty('provinces-outline', 'line-color', l.color);
         map.setPaintProperty('provinces-outline', 'line-width', l.lineWidth);
       } else if (l.id === 'rivers') {
-        map.setLayoutProperty('rivers-line', 'visibility', vis);
+        map.setLayoutProperty('rivers-line', 'visibility', demoVis);
         map.setPaintProperty('rivers-line', 'line-color', l.color);
         map.setPaintProperty('rivers-line', 'line-opacity', l.opacity);
         map.setPaintProperty('rivers-line', 'line-width', l.lineWidth);
       } else if (l.id === 'roads') {
-        map.setLayoutProperty('roads-line', 'visibility', vis);
+        map.setLayoutProperty('roads-line', 'visibility', demoVis);
         map.setPaintProperty('roads-line', 'line-color', l.color);
         map.setPaintProperty('roads-line', 'line-opacity', l.opacity);
         map.setPaintProperty('roads-line', 'line-width', [
@@ -1309,13 +1327,13 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           l.lineWidth * 0.85,
         ]);
       } else if (l.id === 'railways') {
-        map.setLayoutProperty('railways-line', 'visibility', vis);
+        map.setLayoutProperty('railways-line', 'visibility', demoVis);
         map.setPaintProperty('railways-line', 'line-color', l.color);
         map.setPaintProperty('railways-line', 'line-opacity', l.opacity);
         map.setPaintProperty('railways-line', 'line-width', l.lineWidth);
       } else if (l.id === 'pois') {
-        map.setLayoutProperty('pois-clusters', 'visibility', l.visible && l.clustered ? 'visible' : 'none');
-        map.setLayoutProperty('pois-points', 'visibility', vis);
+        map.setLayoutProperty('pois-clusters', 'visibility', l.visible && l.clustered && showDemoLayers ? 'visible' : 'none');
+        map.setLayoutProperty('pois-points', 'visibility', demoVis);
         map.setPaintProperty('pois-clusters', 'circle-opacity', l.opacity);
         map.setPaintProperty('pois-points', 'circle-opacity', l.opacity);
         // Recreate POI source only if cluster boolean differs
@@ -1380,7 +1398,9 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
         }
       }
     }
-  }, [layers, mapReady]);
+    // Re-sync cluster count markers when toggling demo layers
+    map.triggerRepaint();
+  }, [layers, mapReady, showDemoLayers]);
 
   // Run initial buffer quietly once map loads so user sees live capabilities quickly
   const runSearch = async () => {
@@ -1572,23 +1592,67 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           <span aria-hidden="true" className="text-slate-300">
             ·
           </span>
-          <span className="text-slate-700">Garis Pantai 1:10m Offline</span>
+          <span className="text-slate-700">
+            {postgisActive ? 'PostGIS Live + Garis Pantai 1:10m' : 'Garis Pantai 1:10m Offline'}
+          </span>
         </div>
 
-        {/* Compact POI Legend */}
+        {/* Dynamic Legend: PostGIS OSM when live, or Java Demo when offline */}
         <div className="pointer-events-auto absolute bottom-10 left-3 z-10 hidden max-w-xs rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-[11px] shadow-xs backdrop-blur-xs sm:block">
-          <div className="mb-1.5 font-medium text-slate-800">Legenda POI Jawa</div>
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-            {Object.entries(POI_CATEGORY_LABELS).map(([k, label]) => (
-              <div key={k} className="flex items-center gap-1.5 text-slate-600">
-                <span
-                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white"
-                  style={{ backgroundColor: POI_CATEGORY_COLORS[k] }}
-                />
-                <span className="truncate">{label}</span>
+          {postgisActive && !showDemoLayers ? (
+            <>
+              <div className="mb-1.5 font-medium text-slate-800">Legenda PostGIS OSM</div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-slate-600">
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-1 w-3 rounded bg-amber-600" />
+                  <span>Jalan Tol</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-1 w-3 rounded bg-sky-600" />
+                  <span>Jalan Utama</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-0.5 w-3 border-t border-dashed border-slate-700" />
+                  <span>Rel Kereta</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-1 w-3 rounded bg-sky-400" />
+                  <span>Sungai</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-green-200" />
+                  <span>Area Hijau</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm bg-slate-300" />
+                  <span>Bangunan</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-teal-700" />
+                  <span>Titik POI</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-full bg-slate-900" />
+                  <span>Kota/Wilayah</span>
+                </div>
               </div>
-            ))}
-          </div>
+            </>
+          ) : (
+            <>
+              <div className="mb-1.5 font-medium text-slate-800">Legenda POI Jawa (Uji Coba)</div>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+                {Object.entries(POI_CATEGORY_LABELS).map(([k, label]) => (
+                  <div key={k} className="flex items-center gap-1.5 text-slate-600">
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white"
+                      style={{ backgroundColor: POI_CATEGORY_COLORS[k] }}
+                    />
+                    <span className="truncate">{label}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         {bufferPickMode && (
@@ -1671,6 +1735,12 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
                       {postgisStatus.totalEstimatedFeatures.toLocaleString('id-ID')} fitur OSM ·{' '}
                       {postgisStatus.martinConnected ? 'Martin MVT' : 'PostGIS ST_AsMVT'}
                     </div>
+                    <div className="grid grid-cols-2 gap-1 font-mono text-[10px] text-slate-500 tabular-nums">
+                      <div>point: {(postgisStatus.tables.planet_osm_point?.estimatedRows || 0).toLocaleString('id-ID')}</div>
+                      <div>line: {(postgisStatus.tables.planet_osm_line?.estimatedRows || 0).toLocaleString('id-ID')}</div>
+                      <div>polygon: {(postgisStatus.tables.planet_osm_polygon?.estimatedRows || 0).toLocaleString('id-ID')}</div>
+                      <div>roads: {(postgisStatus.tables.planet_osm_roads?.estimatedRows || 0).toLocaleString('id-ID')}</div>
+                    </div>
                     <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700">
                       <span>Tampilkan Vector Tile OSM</span>
                       <input
@@ -1678,6 +1748,15 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
                         checked={showPostgisLayers}
                         onChange={(e) => setShowPostgisLayers(e.target.checked)}
                         className="h-3.5 w-3.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                      />
+                    </label>
+                    <label className="flex cursor-pointer items-center justify-between rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-600">
+                      <span>Tampilkan data uji coba Jawa</span>
+                      <input
+                        type="checkbox"
+                        checked={showDemoLayers}
+                        onChange={(e) => setShowDemoLayers(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-slate-700 focus:ring-slate-500"
                       />
                     </label>
                   </div>

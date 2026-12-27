@@ -60,23 +60,25 @@ const PG_PASSWORD = process.env.POSTGRES_PASSWORD || '';
 const MARTIN_URL = (process.env.MARTIN_URL || '').trim().replace(/\/+$/, '');
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
-const isConfigured = Boolean(DATABASE_URL || (PG_HOST && PG_PASSWORD));
+const useExplicitHost = Boolean(PG_HOST && PG_PASSWORD);
+const isConfigured = Boolean(useExplicitHost || DATABASE_URL);
 
 let pool: pg.Pool | null = null;
 if (isConfigured) {
-  pool = DATABASE_URL
+  // Prefer explicit POSTGRES_HOST/PASSWORD so Docker Compose overrides any localhost DATABASE_URL in .env
+  pool = useExplicitHost
     ? new Pool({
-        connectionString: DATABASE_URL,
-        max: 10,
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 4_000,
-      })
-    : new Pool({
         host: PG_HOST,
         port: PG_PORT,
         database: PG_DB,
         user: PG_USER,
         password: PG_PASSWORD,
+        max: 10,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 4_000,
+      })
+    : new Pool({
+        connectionString: DATABASE_URL,
         max: 10,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 4_000,
@@ -201,9 +203,12 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
     }
 
     const rowEstRes = await pool.query<{ relname: string; est: string }>(
-      `SELECT c.relname, GREATEST(c.reltuples::bigint, 0)::text AS est
+      `SELECT
+         c.relname,
+         GREATEST(COALESCE(c.reltuples::bigint, 0), COALESCE(s.n_live_tup, 0), 0)::text AS est
        FROM pg_class c
        JOIN pg_namespace n ON n.oid = c.relnamespace
+       LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
        WHERE n.nspname = 'public'
          AND c.relname = ANY($1::text[])`,
       [OSM_TABLES]
@@ -430,7 +435,7 @@ export async function fetchVectorTile(
         FROM public.planet_osm_roads, bounds
         WHERE ${g} && ${bboxExpr}
           ${zoomFilter}
-        LIMIT 3000
+        LIMIT 6000
       )
       SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_roads', 4096, 'geom') AS tile
       FROM mvtgeom
@@ -481,9 +486,9 @@ export async function fetchVectorTile(
     const placeExpr = info.hasPlace ? 'place' : 'NULL::text AS place';
 
     const zoomFilter =
-      z < 10 && info.hasPlace
+      z < 9 && info.hasPlace
         ? `AND place IN ('city', 'town', 'province', 'state', 'island')`
-        : z < 12 && info.hasCategory
+        : z < 11 && info.hasCategory
           ? `AND category IN ('wilayah', 'transportasi', 'kesehatan', 'pemerintahan', 'pendidikan')`
           : '';
 
@@ -501,7 +506,7 @@ export async function fetchVectorTile(
         WHERE ${g} && ${bboxExpr}
           AND name IS NOT NULL
           ${zoomFilter}
-        LIMIT 1500
+        LIMIT 2000
       )
       SELECT ST_AsMVT(mvtgeom.*, 'planet_osm_point', 4096, 'geom') AS tile
       FROM mvtgeom
