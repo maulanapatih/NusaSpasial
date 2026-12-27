@@ -57,15 +57,20 @@ WITH coast AS (
   FROM public.planet_osm_line
   WHERE "natural" = 'coastline'
 ),
-merged AS (
-  SELECT (ST_Dump(ST_Polygonize(ST_UnaryUnion(ST_Collect(g))))).geom AS geom
+poly AS (
+  SELECT ST_Polygonize(g) AS geom
   FROM coast
+),
+dumped AS (
+  SELECT ST_Multi(ST_CollectionExtract(ST_MakeValid(d.geom), 3)) AS geom
+  FROM poly, LATERAL ST_Dump(poly.geom) AS d
 )
 SELECT
   row_number() OVER () AS gid,
-  ST_MakeValid(geom)::geometry(Polygon, 3857) AS geom
-FROM merged
-WHERE ST_Area(geom) > 500;
+  geom::geometry(MultiPolygon, 3857) AS geom
+FROM dumped
+WHERE NOT ST_IsEmpty(geom)
+  AND ST_Area(geom) > 500;
 
 CREATE INDEX idx_planet_osm_land_polygon_geom
   ON public.planet_osm_land_polygon USING GIST (geom);
