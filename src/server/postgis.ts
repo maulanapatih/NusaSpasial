@@ -47,11 +47,14 @@ interface TableSchemaInfo {
   estimatedRows: number;
 }
 
+export type TileBackendMode = 'postgis' | 'martin' | 'auto';
+
 export interface PostgisStatus {
   configured: boolean;
   connected: boolean;
   version: string | null;
   database: string | null;
+  tileBackend: TileBackendMode;
   martinUrl: string | null;
   martinConnected: boolean;
   martinSources: string[];
@@ -70,6 +73,9 @@ const PG_DB = (process.env.POSTGRES_DB || 'nusaspasial').trim();
 const PG_USER = (process.env.POSTGRES_USER || 'nusaspasial_app').trim();
 const PG_PASSWORD = process.env.POSTGRES_PASSWORD || '';
 const MARTIN_URL = (process.env.MARTIN_URL || '').trim().replace(/\/+$/, '');
+const RAW_TILE_BACKEND = (process.env.TILE_BACKEND || 'postgis').trim().toLowerCase();
+const TILE_BACKEND: TileBackendMode =
+  RAW_TILE_BACKEND === 'martin' || RAW_TILE_BACKEND === 'auto' ? RAW_TILE_BACKEND : 'postgis';
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
 const useExplicitHost = Boolean(PG_HOST && PG_PASSWORD);
@@ -85,15 +91,17 @@ if (isConfigured) {
         database: PG_DB,
         user: PG_USER,
         password: PG_PASSWORD,
-        max: 10,
+        max: 16,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 4_000,
+        statement_timeout: 8_000,
       })
     : new Pool({
         connectionString: DATABASE_URL,
-        max: 10,
+        max: 16,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 4_000,
+        statement_timeout: 8_000,
       });
 
   pool.on('error', (err) => {
@@ -143,7 +151,7 @@ export function isOsmTableName(value: string): value is OsmTableName {
 }
 
 async function probeMartin(): Promise<{ connected: boolean; sources: string[] }> {
-  if (!MARTIN_URL) return { connected: false, sources: [] };
+  if (TILE_BACKEND === 'postgis' || !MARTIN_URL) return { connected: false, sources: [] };
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2500);
@@ -178,7 +186,8 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       connected: false,
       version: null,
       database: null,
-      martinUrl: MARTIN_URL || null,
+      tileBackend: TILE_BACKEND,
+      martinUrl: TILE_BACKEND === 'postgis' ? null : MARTIN_URL || null,
       martinConnected: false,
       martinSources: [],
       hasOsmTables: false,
@@ -331,7 +340,8 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       connected: true,
       version,
       database,
-      martinUrl: MARTIN_URL || null,
+      tileBackend: TILE_BACKEND,
+      martinUrl: TILE_BACKEND === 'postgis' ? null : MARTIN_URL || null,
       martinConnected: martin.connected,
       martinSources: martin.sources,
       hasOsmTables: anyTableExists,
@@ -349,7 +359,8 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       connected: false,
       version: null,
       database: PG_DB,
-      martinUrl: MARTIN_URL || null,
+      tileBackend: TILE_BACKEND,
+      martinUrl: TILE_BACKEND === 'postgis' ? null : MARTIN_URL || null,
       martinConnected: martin.connected,
       martinSources: martin.sources,
       hasOsmTables: false,
@@ -421,9 +432,16 @@ export async function fetchVectorTile(
 
   const status = await getPostgisStatus();
 
-  // 1) Try Martin MVT tile server only at high zoom (>= 14) where tiles are small;
-  //    at lower zooms use zoom-aware, gently simplified, prioritized PostGIS ST_AsMVT.
-  if (z >= 14 && MARTIN_URL && status.martinConnected && status.martinSources.includes(source)) {
+  // 1) Optional Martin MVT tile server (disabled by default: TILE_BACKEND='postgis').
+  //    Direct PostGIS ST_AsMVT skips the extra HTTP hop, avoids serializing raw jsonb tags,
+  //    and applies zoom-aware filtering + single GiST scans at high zoom.
+  const shouldUseMartin =
+    (TILE_BACKEND === 'martin' || (TILE_BACKEND === 'auto' && z >= 14)) &&
+    Boolean(MARTIN_URL) &&
+    status.martinConnected &&
+    status.martinSources.includes(source);
+
+  if (shouldUseMartin) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);

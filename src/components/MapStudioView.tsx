@@ -243,6 +243,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     connected: boolean;
     version: string | null;
     database: string | null;
+    tileBackend?: 'postgis' | 'martin' | 'auto';
     martinConnected: boolean;
     hasOsmTables: boolean;
     hasLandPolygons: boolean;
@@ -2151,7 +2152,9 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
                   <div className="mt-2 space-y-2">
                     <div className="text-[11px] text-slate-600 tabular-nums">
                       {postgisStatus.totalEstimatedFeatures.toLocaleString('id-ID')} fitur OSM ·{' '}
-                      {postgisStatus.martinConnected ? 'Martin MVT' : 'PostGIS ST_AsMVT'}
+                      {postgisStatus.tileBackend === 'postgis' || !postgisStatus.martinConnected
+                        ? 'PostGIS ST_AsMVT'
+                        : 'Martin MVT'}
                     </div>
                     <div className="grid grid-cols-2 gap-1 font-mono text-[10px] text-slate-500 tabular-nums">
                       <div>point: {(postgisStatus.tables.planet_osm_point?.estimatedRows || 0).toLocaleString('id-ID')}</div>
