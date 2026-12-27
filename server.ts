@@ -443,6 +443,10 @@ function pushAlert(severity: SystemAlert['severity'], title: string, message: st
 // ---------- Rate Limiting & Activity Logging Middleware for /api/v1 ----------
 app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
   const start = performance.now();
+  // Capture full endpoint before Express rewrites req.path inside mounted middleware
+  const fullEndpoint = req.originalUrl.split('?')[0];
+  const isTileRequest = req.path.startsWith('/tiles/');
+
   const rawKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
   let matchedKey: ServerApiKey | undefined;
   if (rawKey) {
@@ -457,26 +461,29 @@ app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
     }
   }
 
-  const limit = matchedKey?.rateLimitPerMin ?? 180;
-  const bucketKey = matchedKey ? `key:${matchedKey.id}` : `ip:${req.ip || 'local'}`;
-  const now = Date.now();
-  let bucket = rateBuckets.get(bucketKey);
-  if (!bucket || now > bucket.resetAt) {
-    bucket = { count: 0, resetAt: now + 60_000 };
-    rateBuckets.set(bucketKey, bucket);
-  }
-  bucket.count += 1;
+  // Exempt map vector tile bursts from the standard 180/min REST rate limit
+  if (!isTileRequest) {
+    const limit = matchedKey?.rateLimitPerMin ?? 180;
+    const bucketKey = matchedKey ? `key:${matchedKey.id}` : `ip:${req.ip || 'local'}`;
+    const now = Date.now();
+    let bucket = rateBuckets.get(bucketKey);
+    if (!bucket || now > bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + 60_000 };
+      rateBuckets.set(bucketKey, bucket);
+    }
+    bucket.count += 1;
 
-  res.setHeader('X-RateLimit-Limit', String(limit));
-  res.setHeader('X-RateLimit-Remaining', String(Math.max(0, limit - bucket.count)));
-  res.setHeader('X-RateLimit-Reset', String(Math.ceil(bucket.resetAt / 1000)));
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, limit - bucket.count)));
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil(bucket.resetAt / 1000)));
 
-  if (bucket.count > limit) {
-    res.status(429).json({
-      error: 'Batas permintaan terlampaui (Rate Limit Exceeded). Silakan coba lagi setelah jendela reset.',
-      limitPerMin: limit,
-    });
-    return;
+    if (bucket.count > limit) {
+      res.status(429).json({
+        error: 'Batas permintaan terlampaui (Rate Limit Exceeded). Silakan coba lagi setelah jendela reset.',
+        limitPerMin: limit,
+      });
+      return;
+    }
   }
 
   res.locals.cacheStatus = 'BYPASS';
@@ -488,12 +495,12 @@ app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
     totalRequests += 1;
     if (isErr) totalErrors += 1;
 
-    if (!req.path.startsWith('/metrics')) {
+    if (!fullEndpoint.includes('/metrics')) {
       const log: ActivityLog = {
         id: `log-${crypto.randomBytes(4).toString('hex')}`,
         timestamp: new Date().toISOString(),
         method: req.method,
-        endpoint: `/api/v1${req.path}`,
+        endpoint: fullEndpoint,
         statusCode: res.statusCode,
         latencyMs,
         cache: cacheStatus,
@@ -506,10 +513,11 @@ app.use('/api/v1', (req: Request, res: Response, next: NextFunction) => {
       broadcastWs('api:hit', log);
     }
 
+    const warnThresholdMs = isTileRequest ? 1500 : 500;
     if (isErr) {
-      pushAlert('error', `Error HTTP ${res.statusCode}`, `Permintaan ${req.method} /api/v1${req.path} gagal.`);
-    } else if (latencyMs > 500) {
-      pushAlert('warning', 'Latensi Kueri Tinggi', `Endpoint /api/v1${req.path} memakan waktu ${latencyMs} ms.`);
+      pushAlert('error', `Error HTTP ${res.statusCode}`, `Permintaan ${req.method} ${fullEndpoint} gagal.`);
+    } else if (latencyMs > warnThresholdMs) {
+      pushAlert('warning', 'Latensi Kueri Tinggi', `Endpoint ${fullEndpoint} memakan waktu ${latencyMs} ms.`);
     }
   });
 
@@ -570,6 +578,9 @@ app.get('/api/v1/tiles/:source/:z/:x/:y', async (req, res) => {
 
   try {
     const result = await fetchVectorTile(source, z, x, y);
+    const cacheTag = result.cacheHit ? 'HIT' : 'MISS';
+    res.locals.cacheStatus = cacheTag;
+    res.setHeader('X-Cache', cacheTag);
     res.setHeader('X-Tile-Backend', result.via);
     if (!result.buffer || result.buffer.length === 0) {
       res.status(204).end();
