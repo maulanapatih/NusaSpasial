@@ -6,14 +6,23 @@ export type OsmTableName =
   | 'planet_osm_point'
   | 'planet_osm_line'
   | 'planet_osm_polygon'
-  | 'planet_osm_roads';
+  | 'planet_osm_roads'
+  | 'land_polygons';
 
-const OSM_TABLES: OsmTableName[] = [
+const OSM_TABLES: Exclude<OsmTableName, 'land_polygons'>[] = [
   'planet_osm_point',
   'planet_osm_line',
   'planet_osm_polygon',
   'planet_osm_roads',
 ];
+
+const LAND_POLYGON_CANDIDATES = [
+  'land_polygons',
+  'planet_osm_land_polygon',
+  'indonesia_land_polygon',
+] as const;
+
+type LandPolygonTableName = (typeof LAND_POLYGON_CANDIDATES)[number];
 
 interface TableSchemaInfo {
   exists: boolean;
@@ -47,6 +56,8 @@ export interface PostgisStatus {
   martinConnected: boolean;
   martinSources: string[];
   hasOsmTables: boolean;
+  hasLandPolygons: boolean;
+  landPolygonTable: string | null;
   tables: Record<OsmTableName, { exists: boolean; geomCol: string; estimatedRows: number }>;
   totalEstimatedFeatures: number;
   error: string | null;
@@ -120,13 +131,15 @@ let cachedSchemas: Record<OsmTableName, TableSchemaInfo> = {
   planet_osm_line: emptyTableInfo(),
   planet_osm_polygon: emptyTableInfo(),
   planet_osm_roads: emptyTableInfo(),
+  land_polygons: emptyTableInfo(),
 };
+let detectedLandPolyTable: LandPolygonTableName | null = null;
 
 let cachedStatus: PostgisStatus | null = null;
 let lastStatusCheck = 0;
 
 export function isOsmTableName(value: string): value is OsmTableName {
-  return (OSM_TABLES as string[]).includes(value);
+  return value === 'land_polygons' || (OSM_TABLES as string[]).includes(value);
 }
 
 async function probeMartin(): Promise<{ connected: boolean; sources: string[] }> {
@@ -156,6 +169,7 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
     planet_osm_line: { exists: false, geomCol: 'geom', estimatedRows: 0 },
     planet_osm_polygon: { exists: false, geomCol: 'geom', estimatedRows: 0 },
     planet_osm_roads: { exists: false, geomCol: 'geom', estimatedRows: 0 },
+    land_polygons: { exists: false, geomCol: 'geom', estimatedRows: 0 },
   };
 
   if (!pool) {
@@ -168,6 +182,8 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       martinConnected: false,
       martinSources: [],
       hasOsmTables: false,
+      hasLandPolygons: false,
+      landPolygonTable: null,
       tables: tablesSummary,
       totalEstimatedFeatures: 0,
       error: null,
@@ -186,12 +202,13 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
     const version = verRes.rows[0]?.version || null;
     const database = verRes.rows[0]?.db || PG_DB;
 
+    const allLookupTables = [...OSM_TABLES, ...LAND_POLYGON_CANDIDATES];
     const colRes = await pool.query<{ table_name: string; column_name: string }>(
       `SELECT table_name, column_name
        FROM information_schema.columns
        WHERE table_schema = 'public'
          AND table_name = ANY($1::text[])`,
-      [OSM_TABLES]
+      [allLookupTables]
     );
 
     const colsByTable = new Map<string, Set<string>>();
@@ -213,7 +230,7 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
        LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid
        WHERE n.nspname = 'public'
          AND c.relname = ANY($1::text[])`,
-      [OSM_TABLES]
+      [allLookupTables]
     );
 
     const estByTable = new Map<string, number>();
@@ -274,6 +291,39 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       anyTableExists = true;
     }
 
+    // Detect optional precision PostGIS land polygon table (land_polygons / planet_osm_land_polygon / indonesia_land_polygon)
+    detectedLandPolyTable = null;
+    cachedSchemas.land_polygons = emptyTableInfo();
+    for (const candidate of LAND_POLYGON_CANDIDATES) {
+      const cols = colsByTable.get(candidate);
+      if (!cols || (!cols.has('geom') && !cols.has('way'))) continue;
+      const geomCol: 'geom' | 'way' = cols.has('geom') ? 'geom' : 'way';
+      const sridRes = await pool.query<{ srid: number }>(
+        `SELECT COALESCE(Find_SRID('public', $1, $2), 3857) AS srid`,
+        [candidate, geomCol]
+      );
+      const srid = Number(sridRes.rows[0]?.srid || 3857);
+      let estimatedRows = estByTable.get(candidate) || 0;
+      if (estimatedRows === 0) {
+        const existsRow = await pool.query(`SELECT 1 FROM public.${candidate} LIMIT 1`);
+        if (existsRow.rowCount && existsRow.rowCount > 0) {
+          estimatedRows = 1;
+        }
+      }
+      if (estimatedRows > 0) {
+        detectedLandPolyTable = candidate;
+        cachedSchemas.land_polygons = {
+          ...emptyTableInfo(),
+          exists: true,
+          geomCol,
+          srid,
+          estimatedRows,
+        };
+        tablesSummary.land_polygons = { exists: true, geomCol, estimatedRows };
+        break;
+      }
+    }
+
     const martin = await martinPromise;
 
     cachedStatus = {
@@ -285,6 +335,8 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       martinConnected: martin.connected,
       martinSources: martin.sources,
       hasOsmTables: anyTableExists,
+      hasLandPolygons: Boolean(detectedLandPolyTable),
+      landPolygonTable: detectedLandPolyTable,
       tables: tablesSummary,
       totalEstimatedFeatures: totalEstimated,
       error: null,
@@ -301,6 +353,8 @@ export async function getPostgisStatus(forceRefresh = false): Promise<PostgisSta
       martinConnected: martin.connected,
       martinSources: martin.sources,
       hasOsmTables: false,
+      hasLandPolygons: false,
+      landPolygonTable: null,
       tables: tablesSummary,
       totalEstimatedFeatures: 0,
       error: err instanceof Error ? err.message : 'Gagal terhubung ke PostgreSQL/PostGIS.',
@@ -416,7 +470,27 @@ export async function fetchVectorTile(
   let sql = '';
   const params: number[] = [z, x, y];
 
-  if (source === 'planet_osm_polygon') {
+  if (source === 'land_polygons') {
+    if (!detectedLandPolyTable) {
+      setCachedTile(cacheKey, { buffer: null, via: 'postgis' });
+      return { buffer: null, via: 'postgis', cacheHit: false };
+    }
+    const landSimplify = z < 12 ? Number((40075016.6855785 / Math.pow(2, z) / 2048).toFixed(2)) : 0;
+    const landGeom = landSimplify > 0 ? `ST_Simplify(${geom3857}, ${landSimplify})` : geom3857;
+    sql = `
+      WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
+      mvtgeom AS (
+        SELECT
+          ST_AsMVTGeom(${landGeom}, bounds.bbox, 4096, 128, true) AS geom
+        FROM public.${detectedLandPolyTable}, bounds
+        WHERE ${g} && ${bboxExpr}
+        LIMIT 8000
+      )
+      SELECT ST_AsMVT(mvtgeom.*, 'land_polygons', 4096, 'geom') AS tile
+      FROM mvtgeom
+      WHERE geom IS NOT NULL
+    `;
+  } else if (source === 'planet_osm_polygon') {
     const natExpr = info.hasNatural ? '"natural"' : 'NULL::text AS "natural"';
     const landExpr = info.hasLanduse ? 'landuse' : 'NULL::text AS landuse';
     const bldExpr = info.hasBuilding ? 'building' : 'NULL::text AS building';
@@ -676,13 +750,13 @@ export async function fetchVectorTile(
           FROM hw_raw, bounds`);
       }
 
-      if (info.hasNatural && z >= 8) {
+      if (info.hasNatural && z >= 4) {
         ctes.push(`coast_raw AS (
           SELECT osm_id, name, ${hwExpr}, ${rwExpr}, ${wwExpr}, ${natExpr}, ${g}
           FROM public.planet_osm_line, bounds
           WHERE ${g} && ${bboxExpr}
             AND "natural" = 'coastline'
-          LIMIT 3000
+          LIMIT 5000
         )`);
         unions.push(`SELECT osm_id, name, highway, railway, waterway, "natural",
           ST_AsMVTGeom(${lineGeomExpr}, bounds.bbox, 4096, 128, true) AS geom
