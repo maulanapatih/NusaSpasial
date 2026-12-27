@@ -72,10 +72,15 @@ const PG_PORT = Number(process.env.POSTGRES_PORT || 5432);
 const PG_DB = (process.env.POSTGRES_DB || 'nusaspasial').trim();
 const PG_USER = (process.env.POSTGRES_USER || 'nusaspasial_app').trim();
 const PG_PASSWORD = process.env.POSTGRES_PASSWORD || '';
-const MARTIN_URL = (process.env.MARTIN_URL || '').trim().replace(/\/+$/, '');
-const RAW_TILE_BACKEND = (process.env.TILE_BACKEND || 'postgis').trim().toLowerCase();
+const RAW_MARTIN_URL = (process.env.MARTIN_URL || '').trim().replace(/\/+$/, '');
+const MARTIN_URL = RAW_MARTIN_URL
+  ? /^https?:\/\//i.test(RAW_MARTIN_URL)
+    ? RAW_MARTIN_URL
+    : `http://${RAW_MARTIN_URL}`
+  : '';
+const RAW_TILE_BACKEND = (process.env.TILE_BACKEND || 'martin').trim().toLowerCase();
 const TILE_BACKEND: TileBackendMode =
-  RAW_TILE_BACKEND === 'martin' || RAW_TILE_BACKEND === 'auto' ? RAW_TILE_BACKEND : 'postgis';
+  RAW_TILE_BACKEND === 'postgis' || RAW_TILE_BACKEND === 'auto' ? RAW_TILE_BACKEND : 'martin';
 const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 
 const useExplicitHost = Boolean(PG_HOST && PG_PASSWORD);
@@ -432,20 +437,28 @@ export async function fetchVectorTile(
 
   const status = await getPostgisStatus();
 
-  // 1) Optional Martin MVT tile server (disabled by default: TILE_BACKEND='postgis').
-  //    Direct PostGIS ST_AsMVT skips the extra HTTP hop, avoids serializing raw jsonb tags,
-  //    and applies zoom-aware filtering + single GiST scans at high zoom.
+  // 1) Martin MVT tile server (enabled by default: TILE_BACKEND='martin').
+  //    Prefers curated fast SQL function sources (mvt_<source>, no jsonb tags bloat) when present,
+  //    then falls back to Martin table source, and finally direct Node PostGIS ST_AsMVT.
+  const martinCandidateNames: string[] = [];
+  if (source === 'land_polygons' && detectedLandPolyTable) {
+    martinCandidateNames.push(`mvt_land_polygons`, detectedLandPolyTable, 'land_polygons');
+  } else {
+    martinCandidateNames.push(`mvt_${source}`, source);
+  }
+  const matchedMartinSource = martinCandidateNames.find((name) => status.martinSources.includes(name));
+
   const shouldUseMartin =
     (TILE_BACKEND === 'martin' || (TILE_BACKEND === 'auto' && z >= 14)) &&
     Boolean(MARTIN_URL) &&
     status.martinConnected &&
-    status.martinSources.includes(source);
+    Boolean(matchedMartinSource);
 
-  if (shouldUseMartin) {
+  if (shouldUseMartin && matchedMartinSource) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const resp = await fetch(`${MARTIN_URL}/${source}/${z}/${x}/${y}`, {
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const resp = await fetch(`${MARTIN_URL}/${matchedMartinSource}/${z}/${x}/${y}`, {
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -493,8 +506,8 @@ export async function fetchVectorTile(
       setCachedTile(cacheKey, { buffer: null, via: 'postgis' });
       return { buffer: null, via: 'postgis', cacheHit: false };
     }
-    const landSimplify = z < 12 ? Number((40075016.6855785 / Math.pow(2, z) / 2048).toFixed(2)) : 0;
-    const landGeom = landSimplify > 0 ? `ST_Simplify(${geom3857}, ${landSimplify})` : geom3857;
+    const landSimplify = z < 11 ? Number((40075016.6855785 / Math.pow(2, z) / 4096).toFixed(2)) : 0;
+    const landGeom = landSimplify > 0 ? `ST_SimplifyPreserveTopology(${geom3857}, ${landSimplify})` : geom3857;
     sql = `
       WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
       mvtgeom AS (

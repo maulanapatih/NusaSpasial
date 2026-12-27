@@ -32,9 +32,20 @@ fi
 
 MODE="${1:-osmdata}"
 
+run_psql() {
+  if command -v psql >/dev/null 2>&1; then
+    psql -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d "${PGDATABASE}" "$@"
+  elif command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q '^nusaspasial-postgis$'; then
+    docker exec -i -e PGPASSWORD="${PGPASSWORD}" nusaspasial-postgis psql -U "${PGUSER}" -d "${PGDATABASE}" "$@"
+  else
+    echo "ERROR: psql tidak ditemukan dan container nusaspasial-postgis tidak berjalan." >&2
+    exit 1
+  fi
+}
+
 if [[ "${MODE}" == "--from-osm" ]]; then
   echo "[1/2] Membentuk public.planet_osm_land_polygon dari planet_osm_line (ST_Polygonize)..."
-  psql -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d "${PGDATABASE}" -v ON_ERROR_STOP=1 <<'SQL'
+  run_psql -v ON_ERROR_STOP=1 <<'SQL'
 DROP TABLE IF EXISTS public.planet_osm_land_polygon;
 
 CREATE TABLE public.planet_osm_land_polygon AS
@@ -86,17 +97,21 @@ echo "[2/4] Mengekstrak shapefile..."
 unzip -q "${ZIP_FILE}" -d "${TMP_DIR}"
 SHP_FILE="${TMP_DIR}/land-polygons-split-3857/land_polygons.shp"
 
-if ! command -v shp2pgsql >/dev/null 2>&1; then
-  echo "ERROR: shp2pgsql tidak ditemukan (install paket postgis). Atau jalankan: $0 --from-osm" >&2
+echo "[3/4] Mengimpor ke public.land_polygons_raw (EPSG:3857)..."
+if command -v shp2pgsql >/dev/null 2>&1; then
+  shp2pgsql -I -s 3857 -d "${SHP_FILE}" public.land_polygons_raw \
+    | run_psql -q -v ON_ERROR_STOP=1
+elif command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -q '^nusaspasial-postgis$'; then
+  docker cp "${TMP_DIR}/land-polygons-split-3857" nusaspasial-postgis:/tmp/land_poly_import
+  docker exec -e PGPASSWORD="${PGPASSWORD}" nusaspasial-postgis sh -c \
+    "shp2pgsql -I -s 3857 -d /tmp/land_poly_import/land_polygons.shp public.land_polygons_raw | psql -U '${PGUSER}' -d '${PGDATABASE}' -q -v ON_ERROR_STOP=1 && rm -rf /tmp/land_poly_import"
+else
+  echo "ERROR: shp2pgsql tidak ditemukan (install paket postgis) dan container nusaspasial-postgis tidak berjalan." >&2
   exit 1
 fi
 
-echo "[3/4] Mengimpor ke public.land_polygons_raw (EPSG:3857)..."
-shp2pgsql -I -s 3857 -d "${SHP_FILE}" public.land_polygons_raw \
-  | psql -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d "${PGDATABASE}" -q -v ON_ERROR_STOP=1
-
 echo "[4/4] Memotong ke wilayah Asia Tenggara / Indonesia & membuat indeks GiST..."
-psql -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d "${PGDATABASE}" -v ON_ERROR_STOP=1 <<'SQL'
+run_psql -v ON_ERROR_STOP=1 <<'SQL'
 DROP TABLE IF EXISTS public.land_polygons;
 
 CREATE TABLE public.land_polygons AS
@@ -118,3 +133,4 @@ ANALYZE public.land_polygons;
 SQL
 
 echo "Selesai! NusaSpasial akan otomatis mendeteksi dan memakai public.land_polygons."
+

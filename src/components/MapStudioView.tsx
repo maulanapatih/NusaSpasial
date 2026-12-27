@@ -977,21 +977,23 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
         landBeforeId
       );
 
-      map.addLayer(
-        {
-          id: 'pg-land-polygons-outline',
-          type: 'line',
-          source: 'pg-land-src',
-          'source-layer': 'land_polygons',
-          layout: { visibility: vis, 'line-join': 'round', 'line-cap': 'round' },
-          paint: {
-            'line-color': activeBasemap.coastLine,
-            'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.7, 8, 1.0, 14, 1.4],
-            'line-opacity': 0.9,
+      if (!tbl.planet_osm_line?.exists) {
+        map.addLayer(
+          {
+            id: 'pg-land-polygons-outline',
+            type: 'line',
+            source: 'pg-land-src',
+            'source-layer': 'land_polygons',
+            layout: { visibility: vis, 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': activeBasemap.coastLine,
+              'line-width': ['interpolate', ['linear'], ['zoom'], 3, 0.7, 8, 1.0, 14, 1.4],
+              'line-opacity': 0.9,
+            },
           },
-        },
-        landBeforeId
-      );
+          landBeforeId
+        );
+      }
 
       for (const coarseId of [
         'neighbors-land',
@@ -1361,11 +1363,11 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           filter: ['==', ['get', 'natural'], 'coastline'],
           layout: { visibility: vis, 'line-join': 'round', 'line-cap': 'round' },
           paint: {
-            'line-color': '#72b0e0',
-            'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.75, 8, 1.05, 14, 1.5, 18, 2.0],
+            'line-color': '#67a4d8',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.8, 8, 1.15, 12, 1.55, 16, 2.0],
           },
         },
-        beforeId
+        map.getLayer('pg-streets-casing') ? 'pg-streets-casing' : beforeId
       );
     }
 
@@ -1570,7 +1572,8 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
       });
     }
 
-    // Fade out coarse 1:10m GeoJSON coastline outline when exact PostGIS OSM coastline takes over
+    // When precision land_polygons is absent, cross-fade coarse 1:10m GeoJSON land/outline
+    // so coastal roads at z10-z18 (incl. z12) never sit inside misaligned blue ocean polygons.
     if (!hasLandPoly && tbl.planet_osm_line?.exists) {
       if (map.getLayer('indonesia-coastline')) {
         map.setPaintProperty('indonesia-coastline', 'line-opacity', [
@@ -1591,6 +1594,50 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
           6.0,
           0.45,
           7.5,
+          0,
+        ]);
+      }
+      if (map.getLayer('bg-water')) {
+        map.setPaintProperty('bg-water', 'background-color', [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          8.5,
+          activeBasemap.water,
+          10.0,
+          activeBasemap.land,
+        ]);
+      }
+      if (map.getLayer('indonesia-land')) {
+        map.setPaintProperty('indonesia-land', 'fill-opacity', [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          8.5,
+          1,
+          10.0,
+          0,
+        ]);
+      }
+      if (map.getLayer('neighbors-land')) {
+        map.setPaintProperty('neighbors-land', 'fill-opacity', [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          8.5,
+          0.95,
+          10.0,
+          0,
+        ]);
+      }
+      if (map.getLayer('neighbors-coast')) {
+        map.setPaintProperty('neighbors-coast', 'line-opacity', [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          8.5,
+          1,
+          10.0,
           0,
         ]);
       }
@@ -1668,7 +1715,15 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    map.setPaintProperty('bg-water', 'background-color', activeBasemap.water);
+    const useCoarseFade =
+      Boolean(postgisStatus?.connected && postgisStatus?.hasOsmTables && !postgisStatus?.hasLandPolygons && postgisStatus?.tables?.planet_osm_line?.exists);
+    map.setPaintProperty(
+      'bg-water',
+      'background-color',
+      useCoarseFade
+        ? ['interpolate', ['linear'], ['zoom'], 8.5, activeBasemap.water, 10.0, activeBasemap.land]
+        : activeBasemap.water
+    );
     map.setPaintProperty('graticule-lines', 'line-color', activeBasemap.grid);
     map.setPaintProperty('neighbors-land', 'fill-color', activeBasemap.neighborLand);
     map.setPaintProperty('neighbors-coast', 'line-color', activeBasemap.neighborBorder);
@@ -1680,13 +1735,15 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     if (map.getLayer('pg-land-polygons-outline')) {
       map.setPaintProperty('pg-land-polygons-outline', 'line-color', activeBasemap.coastLine);
     }
-  }, [activeBasemap, mapReady]);
+  }, [activeBasemap, mapReady, postgisStatus?.connected, postgisStatus?.hasOsmTables, postgisStatus?.hasLandPolygons, postgisStatus?.tables?.planet_osm_line?.exists]);
 
   // Apply dynamic layer style changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const hasPostgisLand = Boolean(postgisStatus?.hasLandPolygons);
+    const useCoarseFade =
+      Boolean(postgisStatus?.connected && postgisStatus?.hasOsmTables && !hasPostgisLand && postgisStatus?.tables?.planet_osm_line?.exists);
 
     for (const l of layers) {
       const vis = l.visible ? 'visible' : 'none';
@@ -1696,7 +1753,17 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
         map.setLayoutProperty('indonesia-land', 'visibility', coarseVis);
         map.setLayoutProperty('indonesia-coast-halo', 'visibility', coarseVis);
         map.setLayoutProperty('indonesia-coastline', 'visibility', coarseVis);
-        map.setPaintProperty('indonesia-land', 'fill-opacity', l.opacity);
+        map.setPaintProperty(
+          'indonesia-land',
+          'fill-opacity',
+          useCoarseFade ? ['interpolate', ['linear'], ['zoom'], 8.5, l.opacity, 10.0, 0] : l.opacity
+        );
+        if (useCoarseFade) {
+          map.setPaintProperty('indonesia-coastline', 'line-opacity', ['interpolate', ['linear'], ['zoom'], 6.0, 0.85, 7.5, 0]);
+          map.setPaintProperty('indonesia-coast-halo', 'line-opacity', ['interpolate', ['linear'], ['zoom'], 6.0, 0.45, 7.5, 0]);
+          map.setPaintProperty('neighbors-land', 'fill-opacity', ['interpolate', ['linear'], ['zoom'], 8.5, 0.95, 10.0, 0]);
+          map.setPaintProperty('neighbors-coast', 'line-opacity', ['interpolate', ['linear'], ['zoom'], 8.5, 1, 10.0, 0]);
+        }
         map.setPaintProperty('indonesia-coastline', 'line-color', basemapId === 'osm-bright' ? activeBasemap.coastLine : l.color);
         map.setPaintProperty('indonesia-coastline', 'line-width', [
           'interpolate',
@@ -1807,7 +1874,7 @@ export function MapStudioView({ onNotify, onSaveAnalysis, layers, onLayersChange
     }
     // Re-sync cluster count markers when toggling demo layers
     map.triggerRepaint();
-  }, [layers, mapReady, showDemoLayers, basemapId, activeBasemap.coastLine, postgisStatus?.hasLandPolygons]);
+  }, [layers, mapReady, showDemoLayers, basemapId, activeBasemap.coastLine, postgisStatus?.connected, postgisStatus?.hasOsmTables, postgisStatus?.hasLandPolygons, postgisStatus?.tables?.planet_osm_line?.exists]);
 
   // Run initial buffer quietly once map loads so user sees live capabilities quickly
   const runSearch = async () => {
