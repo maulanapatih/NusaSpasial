@@ -99,14 +99,14 @@ if (isConfigured) {
         max: 16,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 4_000,
-        statement_timeout: 8_000,
+        statement_timeout: 15_000,
       })
     : new Pool({
         connectionString: DATABASE_URL,
         max: 16,
         idleTimeoutMillis: 30_000,
         connectionTimeoutMillis: 4_000,
-        statement_timeout: 8_000,
+        statement_timeout: 15_000,
       });
 
   pool.on('error', (err) => {
@@ -598,18 +598,22 @@ export async function fetchVectorTile(
         FROM mvtgeom
         WHERE geom IS NOT NULL
       `;
+    } else if (z < 6) {
+      // At z < 6 Indonesia fits in a few tiles; individual landuse/water polygons are sub-pixel
+      // and scanning millions of building rows would stall PostGIS.
+      setCachedTile(cacheKey, { buffer: null, via: 'postgis' });
+      return { buffer: null, via: 'postgis', cacheHit: false };
     } else {
       const areaMin =
         !info.hasWayArea
           ? ''
-          : z < 6
-            ? 'AND way_area >= 15000000'
-            : z < 8
-              ? 'AND way_area >= 1500000'
-              : z < 10
-                ? 'AND way_area >= 200000'
-                : 'AND way_area >= 15000';
-      const limit = z < 6 ? 2500 : z < 9 ? 3500 : 4000;
+          : z < 8
+            ? 'AND way_area >= 1500000'
+            : z < 10
+              ? 'AND way_area >= 200000'
+              : 'AND way_area >= 15000';
+      const limit = z < 8 ? 2000 : z < 10 ? 3000 : 4000;
+      const lowZoomOrder = z >= 8 ? orderByArea : '';
       sql = `
         WITH bounds AS (SELECT ST_TileEnvelope($1, $2, $3) AS bbox),
         env_raw AS (
@@ -619,7 +623,7 @@ export async function fetchVectorTile(
             AND ${envCond}
             ${noBldCond}
             ${areaMin}
-          ${orderByArea}
+          ${lowZoomOrder}
           LIMIT ${limit}
         ),
         mvtgeom AS (

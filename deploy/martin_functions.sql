@@ -2,7 +2,23 @@
 -- Tujuan: menghindari pengiriman kolom `tags` (jsonb) yang sangat besar, menerapkan filter zoom,
 -- dan menjaga presisi garis pantai serta kelancaran graf jalan di semua level zoom.
 -- Jalankan setelah import osm2pgsql selesai:
---   docker exec -i nusaspasial-postgis psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" < deploy/martin_functions.sql
+--   docker exec -i nusaspasial-postgis sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < deploy/martin_functions.sql
+
+-- Partial GiST indexes agar tile zoom rendah (z4-z11) tidak memindai jutaan poligon bangunan
+CREATE INDEX IF NOT EXISTS idx_pg_poly_env_z10_geom
+  ON public.planet_osm_polygon USING GIST (geom)
+  WHERE building IS NULL AND way_area >= 200000;
+
+CREATE INDEX IF NOT EXISTS idx_pg_poly_env_z12_geom
+  ON public.planet_osm_polygon USING GIST (geom)
+  WHERE building IS NULL AND way_area >= 15000;
+
+CREATE INDEX IF NOT EXISTS idx_pg_line_coastline_geom
+  ON public.planet_osm_line USING GIST (geom)
+  WHERE "natural" = 'coastline';
+
+ANALYZE public.planet_osm_polygon;
+ANALYZE public.planet_osm_line;
 
 CREATE OR REPLACE FUNCTION public.mvt_planet_osm_polygon(z integer, x integer, y integer)
 RETURNS bytea AS $$
@@ -58,6 +74,29 @@ BEGIN
       LIMIT 5500
     ) q
     WHERE q.geom IS NOT NULL;
+  ELSIF z < 6 THEN
+    RETURN ''::bytea;
+  ELSIF z < 10 THEN
+    SELECT ST_AsMVT(q.*, 'planet_osm_polygon', 4096, 'geom') INTO mvt
+    FROM (
+      SELECT
+        osm_id, name, "natural", landuse, building, water, leisure, boundary,
+        ST_AsMVTGeom(ST_Simplify(geom, tol), bbox, 4096, 96, true) AS geom
+      FROM public.planet_osm_polygon
+      WHERE geom && bbox
+        AND building IS NULL
+        AND way_area >= 200000
+        AND (z >= 8 OR way_area >= 1500000)
+        AND (
+          "natural" IN ('water', 'wood', 'forest', 'wetland', 'grassland', 'scrub', 'heath')
+          OR landuse IN ('forest', 'residential', 'industrial', 'commercial', 'retail', 'farmland', 'reservoir', 'basin', 'grass', 'meadow', 'orchard', 'cemetery', 'quarry', 'military', 'construction')
+          OR water IS NOT NULL
+          OR leisure IN ('park', 'nature_reserve', 'garden', 'recreation_ground', 'golf_course')
+          OR boundary = 'national_park'
+        )
+      LIMIT 3000
+    ) q
+    WHERE q.geom IS NOT NULL;
   ELSE
     SELECT ST_AsMVT(q.*, 'planet_osm_polygon', 4096, 'geom') INTO mvt
     FROM (
@@ -67,12 +106,7 @@ BEGIN
       FROM public.planet_osm_polygon
       WHERE geom && bbox
         AND building IS NULL
-        AND COALESCE(way_area, 0) >= CASE
-          WHEN z < 6 THEN 15000000
-          WHEN z < 8 THEN 1500000
-          WHEN z < 10 THEN 200000
-          ELSE 15000
-        END
+        AND way_area >= 15000
         AND (
           "natural" IN ('water', 'wood', 'forest', 'wetland', 'grassland', 'scrub', 'heath')
           OR landuse IN ('forest', 'residential', 'industrial', 'commercial', 'retail', 'farmland', 'reservoir', 'basin', 'grass', 'meadow', 'orchard', 'cemetery', 'quarry', 'military', 'construction')
